@@ -20,7 +20,7 @@ const WEIGHT_BUTTON_LABELS: Record<number, string> = {
 function DownloadIcon() {
   return (
     <svg
-      class='download-icon'
+      class='block shrink-0'
       width='13'
       height='13'
       viewBox='0 0 16 16'
@@ -69,7 +69,7 @@ export function App() {
     const nextWeight = WEIGHT_STEPS[nextIdx];
     explorer.setActiveMapWeight(nextWeight);
     const buttons =
-      weightGroupRef?.querySelectorAll<HTMLButtonElement>('.weight-btn');
+      weightGroupRef?.querySelectorAll<HTMLButtonElement>('[data-weight-btn]');
     buttons?.[nextIdx]?.focus();
   }
 
@@ -81,7 +81,7 @@ export function App() {
     const focusRow = (targetIdx: number) => {
       setActiveHistoryIdx(targetIdx);
       const buttons = historyListRef?.querySelectorAll<HTMLButtonElement>(
-        '.specimen-history-select',
+        '[data-history-select]',
       );
       const btn = buttons?.[targetIdx];
       btn?.focus();
@@ -155,10 +155,10 @@ export function App() {
   });
 
   return (
-    <div class='app-shell'>
-      <header class='top-input-bar'>
+    <div class='flex h-dvh w-screen flex-col bg-white text-black'>
+      <header class='flex w-full flex-col items-stretch border-b border-black bg-white md:h-16 md:min-h-16 md:flex-row'>
         <textarea
-          class='preview-textarea'
+          class='h-12 min-w-0 flex-1 resize-none overflow-x-auto overflow-y-hidden border-0 bg-white px-3.5 py-3 font-[inherit] text-[17px] leading-6 whitespace-nowrap text-black outline-none placeholder:text-[#888888] md:h-full md:px-5 md:py-[18px] md:text-[20px] md:leading-[27px]'
           rows={1}
           value={explorer.previewText()}
           placeholder='Type preview text...'
@@ -180,7 +180,7 @@ export function App() {
           ref={(el) => {
             weightGroupRef = el;
           }}
-          class='weight-selector'
+          class='flex w-full shrink-0 items-center justify-between gap-1 border-t border-[#e5e5e5] px-3 py-1.5 md:w-auto md:justify-start md:gap-2 md:border-t-0 md:px-4 md:py-0'
           role='radiogroup'
           aria-label='Map weight selector'
         >
@@ -193,7 +193,12 @@ export function App() {
                 <button
                   type='button'
                   role='radio'
-                  class={`weight-btn${isSelected() ? ' is-selected' : ''}`}
+                  data-weight-btn=''
+                  class={
+                    isSelected()
+                      ? 'flex size-7 items-center justify-center border-0 bg-black p-0 font-inter text-xs text-white tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
+                      : 'flex size-7 items-center justify-center border-0 bg-white p-0 font-inter text-xs text-black tabular-nums hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
+                  }
                   style={{ 'font-weight': String(weight) }}
                   tabIndex={isSelected() ? 0 : -1}
                   aria-checked={isSelected()}
@@ -209,12 +214,19 @@ export function App() {
         </div>
       </header>
 
-      <main class='workspace'>
-        <aside class='left-column'>
-          <section class='specimen-pane' aria-label='Font Specimen'>
+      <main class='flex min-h-0 w-full flex-1 flex-col xl:flex-row'>
+        <aside class='order-2 flex h-[clamp(210px,36dvh,320px)] w-full shrink-0 flex-row border-t border-black xl:order-none xl:h-full xl:w-[calc((100dvh-64px)/2)] xl:max-w-[45vw] xl:flex-col xl:border-t-0 xl:border-r'>
+          <section
+            class='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-black xl:border-r-0 xl:border-b'
+            aria-label='Font Specimen'
+          >
             <Show
               when={specimenDisplayFont()}
-              fallback={<div class='loading-state'>Select a font</div>}
+              fallback={
+                <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
+                  Select a font
+                </div>
+              }
             >
               {(font) => (
                 <FontSpecimen
@@ -234,13 +246,16 @@ export function App() {
             </Show>
           </section>
 
-          <section class='history-pane' aria-label='Selection History'>
-            <div class='history-header'>
-              <span class='panel-label-text'>History</span>
+          <section
+            class='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+            aria-label='Selection History'
+          >
+            <div class='flex shrink-0 items-center justify-between gap-2 border-b border-black py-1.5 pr-1.5 pl-3 xl:py-2 xl:pr-2 xl:pl-4'>
+              <span class='text-xs font-semibold text-black'>History</span>
               <Show
                 when={downloadAllUrl()}
                 fallback={
-                  <span class='history-download-link is-disabled'>
+                  <span class='pointer-events-none inline-flex cursor-default items-center gap-[5px] border-0 bg-transparent p-1 text-[10px] font-medium whitespace-nowrap text-black no-underline opacity-35 xl:p-1.5 xl:text-[11px]'>
                     Download All Fonts
                     <DownloadIcon />
                   </span>
@@ -248,7 +263,7 @@ export function App() {
               >
                 {(url) => (
                   <a
-                    class='history-download-link'
+                    class='inline-flex cursor-pointer items-center gap-[5px] border-0 bg-transparent p-1 text-[10px] font-medium whitespace-nowrap text-black no-underline hover:bg-[#efefef] xl:p-1.5 xl:text-[11px]'
                     href={url()}
                     target='_blank'
                     rel='noopener noreferrer'
@@ -264,14 +279,16 @@ export function App() {
               ref={(el) => {
                 historyListRef = el;
               }}
-              class='history-list'
+              class='min-h-0 flex-1 overflow-x-hidden overflow-y-auto'
               role='list'
               aria-label='Selected fonts history'
             >
               <Show
                 when={explorer.historyItems().length > 0}
                 fallback={
-                  <div class='history-empty'>No fonts selected yet.</div>
+                  <div class='p-4 text-[13px] text-[#666666]'>
+                    No fonts selected yet.
+                  </div>
                 }
               >
                 <For each={explorer.historyItems()}>
@@ -297,11 +314,14 @@ export function App() {
           </section>
         </aside>
 
-        <section class='map-pane' aria-label='Font ShuffleSnap Map'>
+        <section
+          class='relative order-1 min-h-0 min-w-0 flex-1 overflow-hidden bg-white xl:order-none xl:h-full'
+          aria-label='Font ShuffleSnap Map'
+        >
           <Show
             when={explorer.activeMap()}
             fallback={
-              <div class='loading-state'>
+              <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
                 {explorer.error()
                   ? `Error: ${explorer.error()}`
                   : 'Loading fonts...'}
@@ -312,7 +332,7 @@ export function App() {
               <Show
                 when={map().fonts.length > 0}
                 fallback={
-                  <div class='loading-state'>
+                  <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
                     No fonts available for this script and weight
                   </div>
                 }

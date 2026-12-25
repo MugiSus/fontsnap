@@ -627,13 +627,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       ref={(el) => {
         containerRef = el;
       }}
-      class='map-canvas-container'
+      class='relative size-full'
     >
       <canvas
         ref={(el) => {
           canvasRef = el;
         }}
-        class='map-canvas'
+        class='block size-full cursor-grab touch-none focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-black active:cursor-grabbing'
         tabIndex={0}
         role='application'
         aria-roledescription='2D font grid'
@@ -657,7 +657,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         {liveAnnouncement()}
       </div>
       <Show when={isNavigating()}>
-        <div class='map-pan-crosshair' aria-hidden='true' />
+        <div
+          class="pointer-events-none absolute top-1/2 left-1/2 size-[25px] -translate-1/2 mix-blend-difference before:absolute before:top-3 before:left-0 before:h-px before:w-[25px] before:bg-white before:content-[''] after:absolute after:top-0 after:left-3 after:h-[25px] after:w-px after:bg-white after:content-['']"
+          aria-hidden='true'
+        />
       </Show>
     </div>
   );

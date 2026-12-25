@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type {
   FontDataset,
@@ -7,9 +7,17 @@ import type {
   WeightStep,
 } from '../types/font.ts';
 import { getSelectionKeyId, withFontWeight } from '../types/font.ts';
+import {
+  DEFAULT_SPECIMEN_TEXT,
+  resolveDisplayText,
+} from '../components/specimenModel.ts';
 import { loadFontDataset } from '../services/datasetService.ts';
 import { getSavedHistory, saveHistory } from '../services/db.ts';
 import { fontLoader } from '../services/fontLoader.ts';
+import {
+  LIVE_GLYPH_TILE_PX,
+  rasterizeGlyphBitmaps,
+} from '../services/glyphRasterizer.ts';
 import { mapWorkerClient } from '../services/mapWorkerClient.ts';
 import {
   analyzePreviewScripts,
@@ -49,7 +57,10 @@ export interface FontExplorerState {
   error: Accessor<string | null>;
   setPreviewText: (value: string) => void;
   setActiveMapWeight: (weight: WeightStep) => void;
-  selectFromMap: (font: FontVariant) => void;
+  selectFromMap: (
+    font: FontVariant,
+    options?: { allowToggle?: boolean },
+  ) => void;
   selectFromHistory: (selection: FontSelectionKey) => void;
   removeFromHistory: (selection: FontSelectionKey) => void;
   clearSelection: () => void;
@@ -57,6 +68,7 @@ export interface FontExplorerState {
 }
 
 const MAX_HISTORY_ITEMS = 100;
+const GLYPH_RECOMPUTE_DEBOUNCE_MS = 350;
 
 /**
  * Single Source of Truth for Font ShuffleSnap application state.
@@ -87,7 +99,8 @@ export function createFontExplorerState(): FontExplorerState {
 
   let focusSeq = 0;
   let recomputeSeq = 0;
-  const filteredMapCache = new Map<string, ActiveWeightMap>();
+  const scriptMapCache = new Map<string, ActiveWeightMap>();
+  const glyphMapCache = new Map<string, ActiveWeightMap>();
 
   const fontById = createMemo(() => {
     const map = new Map<string, FontVariant>();
@@ -99,6 +112,12 @@ export function createFontExplorerState(): FontExplorerState {
     return map;
   });
 
+  const displayPreviewText = createMemo(() =>
+    resolveDisplayText(previewText()),
+  );
+  const isCustomPreviewText = createMemo(
+    () => displayPreviewText() !== DEFAULT_SPECIMEN_TEXT,
+  );
   const scriptFilter = createMemo(() => analyzePreviewScripts(previewText()));
 
   // Precomputed full map for the active weight (used instantly when no script filter is active)
@@ -146,23 +165,28 @@ export function createFontExplorerState(): FontExplorerState {
     };
   });
 
-  // Recompute a dedicated ShuffleSnap grid in Web Worker whenever scriptFilter is non-default
+  // Recompute map for script-filtered and/or custom preview text (no font-count cap):
+  // 1. Default ('Aa'): instant precomputed FontCLIP pangram layout
+  // 2. Custom text: immediate script-filtered layout if needed, followed by debounced
+  //    live glyph rasterization -> HOG + PCA + UMAP + AHC + ShuffleSnap in Web Worker
   createEffect(() => {
     const data = dataset();
     const filter = scriptFilter();
     const weight = activeMapWeight();
+    const display = displayPreviewText();
+    const isCustom = isCustomPreviewText();
 
-    if (!data || filter.isDefault) {
+    if (!data || (!isCustom && filter.isDefault)) {
       recomputeSeq += 1;
       setFilteredMap(null);
       return;
     }
 
-    const cacheKey = `${weight}:${filter.key}`;
-    const cached = filteredMapCache.get(cacheKey);
-    if (cached) {
+    const glyphCacheKey = `${weight}:${display}`;
+    const cachedGlyphMap = glyphMapCache.get(glyphCacheKey);
+    if (cachedGlyphMap) {
       recomputeSeq += 1;
-      setFilteredMap(cached);
+      setFilteredMap(cachedGlyphMap);
       return;
     }
 
@@ -180,49 +204,139 @@ export function createFontExplorerState(): FontExplorerState {
     if (matched.length === 0) {
       const emptyMap: ActiveWeightMap = {
         weight,
-        filterKey: filter.key,
+        filterKey: glyphCacheKey,
         gridCols: 0,
         gridRows: 0,
         fonts: [],
         gridIndex: new Int32Array(0),
       };
-      filteredMapCache.set(cacheKey, emptyMap);
+      glyphMapCache.set(glyphCacheKey, emptyMap);
       setFilteredMap(emptyMap);
       return;
     }
 
+    const seq = ++recomputeSeq;
     const cols = Math.max(1, Math.ceil(Math.sqrt(matched.length)));
     const rows = Math.max(1, Math.ceil(matched.length / cols));
-    const points = matched.map((f) => ({ x: f.embedX, y: f.embedY }));
-    const seq = ++recomputeSeq;
 
-    void mapWorkerClient
-      .runShuffleSnap(points, cols, rows, 0)
-      .then((res) => {
-        if (seq !== recomputeSeq) return;
-        const snappedFonts = matched.map((base, idx) =>
-          withFontWeight(base, weight, res.cells[idx].col, res.cells[idx].row),
+    // Phase 1: if script-filtered, immediately show fast precomputed-embedding layout
+    if (!filter.isDefault) {
+      const scriptCacheKey = `${weight}:${filter.key}`;
+      const cachedScript = scriptMapCache.get(scriptCacheKey);
+      if (cachedScript) {
+        setFilteredMap(cachedScript);
+      } else {
+        const points = matched.map((f) => ({ x: f.embedX, y: f.embedY }));
+        void mapWorkerClient
+          .runShuffleSnap(points, cols, rows, 0)
+          .then((res) => {
+            if (seq !== recomputeSeq) return;
+            const snappedFonts = matched.map((base, idx) =>
+              withFontWeight(
+                base,
+                weight,
+                res.cells[idx].col,
+                res.cells[idx].row,
+              ),
+            );
+            const nextMap: ActiveWeightMap = {
+              weight,
+              filterKey: scriptCacheKey,
+              gridCols: res.cols,
+              gridRows: res.rows,
+              fonts: snappedFonts,
+              gridIndex: res.gridIndex,
+            };
+            scriptMapCache.set(scriptCacheKey, nextMap);
+            setFilteredMap(nextMap);
+          })
+          .catch(() => {
+            // Keep previous map on unexpected worker error
+          });
+      }
+    } else {
+      // Custom Latin/ASCII text: keep default weight map visible while computing live glyph layout
+      setFilteredMap(null);
+    }
+
+    // Phase 2: debounced live glyph-shape feature extraction + ShuffleSnap (zero font cap)
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (controller.signal.aborted || seq !== recomputeSeq) return;
+      const weightedFonts = matched.map((base) => withFontWeight(base, weight));
+      const loadEntries = weightedFonts.map((font) => ({ font, weight }));
+
+      void (async () => {
+        await fontLoader.ensureManyLoaded(
+          loadEntries,
+          display,
+          controller.signal,
         );
+        if (controller.signal.aborted || seq !== recomputeSeq) return;
+
+        const packedBitmaps = await rasterizeGlyphBitmaps(
+          weightedFonts,
+          display,
+          controller.signal,
+        );
+        if (
+          !packedBitmaps ||
+          controller.signal.aborted ||
+          seq !== recomputeSeq
+        ) {
+          return;
+        }
+
+        const res = await mapWorkerClient.runGlyphShuffleSnap(
+          packedBitmaps,
+          weightedFonts.length,
+          LIVE_GLYPH_TILE_PX,
+          cols,
+          rows,
+          0,
+        );
+        if (controller.signal.aborted || seq !== recomputeSeq) return;
+
+        const liveFonts: FontVariant[] = matched.map((base, idx) => ({
+          ...withFontWeight(
+            base,
+            weight,
+            res.cells[idx].col,
+            res.cells[idx].row,
+          ),
+          embedX: Number(res.points[idx].x.toFixed(4)),
+          embedY: Number(res.points[idx].y.toFixed(4)),
+          clusterId: res.clusterIds[idx],
+          clusterAngle: Number(res.clusterAngles[idx].toFixed(4)),
+          clusterColor: res.clusterColors[idx],
+          clusterCssColor: res.clusterCssColors[idx],
+        }));
+
         const nextMap: ActiveWeightMap = {
           weight,
-          filterKey: filter.key,
+          filterKey: glyphCacheKey,
           gridCols: res.cols,
           gridRows: res.rows,
-          fonts: snappedFonts,
+          fonts: liveFonts,
           gridIndex: res.gridIndex,
         };
-        filteredMapCache.set(cacheKey, nextMap);
+        glyphMapCache.set(glyphCacheKey, nextMap);
         setFilteredMap(nextMap);
-      })
-      .catch(() => {
-        // Keep previous map on unexpected worker error
+      })().catch(() => {
+        // Keep current map on cancellation or worker error
       });
+    }, GLYPH_RECOMPUTE_DEBOUNCE_MS);
+
+    onCleanup(() => {
+      clearTimeout(timer);
+      controller.abort();
+    });
   });
 
   const activeMap = createMemo<ActiveWeightMap | null>(() => {
-    const filter = scriptFilter();
-    if (!filter.isDefault) {
-      return filteredMap() ?? defaultWeightMap();
+    const custom = filteredMap();
+    if (custom && (isCustomPreviewText() || !scriptFilter().isDefault)) {
+      return custom;
     }
     return defaultWeightMap();
   });
@@ -230,6 +344,11 @@ export function createFontExplorerState(): FontExplorerState {
   const selectedFont = createMemo<FontVariant | null>(() => {
     const sel = selectedSelection();
     if (!sel) return null;
+    const map = activeMap();
+    if (map && map.weight === sel.weight) {
+      const onMap = map.fonts.find((f) => f.id === sel.fontId);
+      if (onMap) return onMap;
+    }
     const base = fontById().get(sel.fontId);
     if (!base) return null;
     return withFontWeight(base, sel.weight);
@@ -295,8 +414,22 @@ export function createFontExplorerState(): FontExplorerState {
     }
   };
 
-  const selectFromMap = (font: FontVariant) => {
-    commitSelection({ fontId: font.id, weight: activeMapWeight() });
+  const selectFromMap = (
+    font: FontVariant,
+    options?: { allowToggle?: boolean },
+  ) => {
+    const nextWeight = activeMapWeight();
+    const current = selectedSelection();
+    if (
+      options?.allowToggle !== false &&
+      current &&
+      current.fontId === font.id &&
+      current.weight === nextWeight
+    ) {
+      clearSelection();
+      return;
+    }
+    commitSelection({ fontId: font.id, weight: nextWeight });
   };
 
   const selectFromHistory = (selection: FontSelectionKey) => {

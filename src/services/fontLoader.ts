@@ -2,6 +2,11 @@ import type { FontVariant } from '../types/font.ts';
 import { getFontFaceKey } from '../types/font.ts';
 
 type FontLoadedListener = (fontId: string, weight: number) => void;
+type FontSettledListener = (
+  fontId: string,
+  weight: number,
+  ok: boolean,
+) => void;
 
 interface QueuedFace {
   font: FontVariant;
@@ -33,6 +38,7 @@ class GoogleFontLoader {
   private loadedCharsByFace = new Map<string, Set<string>>();
   private queued = new Map<string, QueuedFace>();
   private listeners = new Set<FontLoadedListener>();
+  private settledListeners = new Set<FontSettledListener>();
   private flushScheduled = false;
 
   subscribe(listener: FontLoadedListener): () => void {
@@ -40,6 +46,82 @@ class GoogleFontLoader {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  private subscribeSettled(listener: FontSettledListener): () => void {
+    this.settledListeners.add(listener);
+    return () => {
+      this.settledListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Ensures all requested faces are loaded (or settled) for `sampleText`,
+   * resolving early if aborted or after `idleTimeoutMs` without progress /
+   * `maxTimeoutMs` total so a single slow CDN face never stalls layout.
+   */
+  ensureManyLoaded(
+    entries: readonly { font: FontVariant; weight: number }[],
+    sampleText: string,
+    signal?: AbortSignal,
+    idleTimeoutMs = 1500,
+    maxTimeoutMs = 9000,
+  ): Promise<void> {
+    const text = sampleText.trim() || 'Aa';
+    const remaining = new Set<string>();
+    const pendingEntries: { font: FontVariant; weight: number }[] = [];
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!this.isReady(entry.font, text, entry.weight)) {
+        const key = `${entry.font.id}|${entry.weight}`;
+        if (!remaining.has(key)) {
+          remaining.add(key);
+          pendingEntries.push(entry);
+        }
+      }
+    }
+
+    if (remaining.size === 0 || signal?.aborted) {
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      let finished = false;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (idleTimer !== null) clearTimeout(idleTimer);
+        if (maxTimer !== null) clearTimeout(maxTimer);
+        unsub();
+        signal?.removeEventListener('abort', finish);
+        resolve();
+      };
+
+      const resetIdle = () => {
+        if (idleTimer !== null) clearTimeout(idleTimer);
+        idleTimer = setTimeout(finish, idleTimeoutMs);
+      };
+
+      const unsub = this.subscribeSettled((fontId, weight) => {
+        const key = `${fontId}|${weight}`;
+        if (!remaining.has(key)) return;
+        remaining.delete(key);
+        if (remaining.size === 0) {
+          finish();
+        } else {
+          resetIdle();
+        }
+      });
+
+      signal?.addEventListener('abort', finish, { once: true });
+      maxTimer = setTimeout(finish, maxTimeoutMs);
+      resetIdle();
+      this.requestMany(pendingEntries, text);
+    });
   }
 
   setSampleText(_text: string): void {
@@ -242,6 +324,9 @@ class GoogleFontLoader {
     link.onerror = () => {
       for (const item of batch) {
         this.loadingKeys.delete(item.subsetKey);
+        for (const listener of this.settledListeners) {
+          listener(item.font.id, item.weight, false);
+        }
       }
     };
 
@@ -271,9 +356,15 @@ class GoogleFontLoader {
         for (const listener of this.listeners) {
           listener(font.id, weight);
         }
+        for (const listener of this.settledListeners) {
+          listener(font.id, weight, true);
+        }
       })
       .catch(() => {
         this.loadingKeys.delete(subsetKey);
+        for (const listener of this.settledListeners) {
+          listener(font.id, weight, false);
+        }
       });
   }
 }

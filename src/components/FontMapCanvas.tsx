@@ -20,7 +20,10 @@ export interface FontMapCanvasProps {
   selectedSelection: FontSelectionKey | null;
   selectedClusterId: number;
   focusRequest: FocusRequest | null;
-  onSelectFont: (font: FontVariant) => void;
+  onSelectFont: (
+    font: FontVariant,
+    options?: { allowToggle?: boolean },
+  ) => void;
   onClearSelection: () => void;
 }
 
@@ -28,6 +31,7 @@ const BASE_CELL_SIZE = 96;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4.0;
 const DRAG_THRESHOLD_PX = 4;
+const WHEEL_PAN_END_MS = 160;
 
 export function FontMapCanvas(props: FontMapCanvasProps) {
   let containerRef: HTMLDivElement | undefined = undefined;
@@ -57,6 +61,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let dragCamStartX = 0;
   let dragCamStartY = 0;
   let hoveredFontIndex = -1;
+  let wheelPanEndTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Reusable per-frame buffers
   const visibleEntries: { idx: number; order: number }[] = [];
@@ -76,6 +81,27 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   function getCellFontIndex(col: number, row: number): number {
     const idx = props.gridIndex[row * props.gridCols + col];
     return idx !== undefined && idx >= 0 ? idx : -1;
+  }
+
+  function getViewportCenterFontIndex(): number {
+    if (!canvasRef || props.gridCols === 0 || props.gridRows === 0) return -1;
+    const rect = canvasRef.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return -1;
+    const wx = camX + rect.width / (2 * zoom);
+    const wy = camY + rect.height / (2 * zoom);
+    const col = Math.floor(wx / BASE_CELL_SIZE);
+    const row = Math.floor(wy / BASE_CELL_SIZE);
+    if (col < 0 || col >= props.gridCols || row < 0 || row >= props.gridRows) {
+      return -1;
+    }
+    return getCellFontIndex(col, row);
+  }
+
+  function clearWheelPanEndTimer(): void {
+    if (wheelPanEndTimer !== null) {
+      clearTimeout(wheelPanEndTimer);
+      wheelPanEndTimer = null;
+    }
   }
 
   function fitCameraToGrid(): void {
@@ -256,6 +282,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         ? (fontIdToIndex.get(sel.fontId) ?? -1)
         : -1;
 
+    // Hovering a font highlights its cluster (1.0 vs 0.1) without changing selection;
+    // when not hovering, falls back to the selected font's cluster.
+    const hoveredClusterId =
+      hoveredFontIndex >= 0
+        ? (props.fonts[hoveredFontIndex]?.clusterId ?? -1)
+        : -1;
+    const activeHighlightClusterId =
+      hoveredClusterId >= 0 ? hoveredClusterId : props.selectedClusterId;
+
     const isFontReady = (font: FontVariant, displayText: string) =>
       fontLoader.isReady(font, displayText, font.weight);
 
@@ -277,7 +312,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         zoom,
         cellSize: BASE_CELL_SIZE,
         selectedIndex,
-        selectedClusterId: props.selectedClusterId,
+        selectedClusterId: activeHighlightClusterId,
         hoveredIndex: hoveredFontIndex,
       });
 
@@ -300,7 +335,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         cellSize: BASE_CELL_SIZE,
         previewText: props.previewText,
         selectedIndex,
-        selectedClusterId: props.selectedClusterId,
+        selectedClusterId: activeHighlightClusterId,
         hoveredIndex: hoveredFontIndex,
         isFontReady,
       });
@@ -449,10 +484,12 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       const dy = e.clientY - dragStartY;
       if (!didDrag && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         didDrag = true;
+        clearWheelPanEndTimer();
       }
       if (didDrag) {
         camX = dragCamStartX - dx / zoom;
         camY = dragCamStartY - dy / zoom;
+        hoveredFontIndex = getViewportCenterFontIndex();
         scheduleRender();
       }
       return;
@@ -484,18 +521,30 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     pinchStartDist = 0;
     if (!isDragging) return;
     isDragging = false;
-    if (!didDrag) {
-      const cell = screenToCell(e.clientX, e.clientY);
-      const idx = cell ? getCellFontIndex(cell.col, cell.row) : -1;
-      if (idx >= 0) {
-        const font = props.fonts[idx];
+    if (didDrag) {
+      const centerIdx = getViewportCenterFontIndex();
+      hoveredFontIndex = centerIdx;
+      if (centerIdx >= 0) {
+        const font = props.fonts[centerIdx];
         if (font) {
-          props.onSelectFont(font);
-          return;
+          props.onSelectFont(font, { allowToggle: false });
         }
       }
-      props.onClearSelection();
+      scheduleRender();
+      return;
     }
+
+    clearWheelPanEndTimer();
+    const cell = screenToCell(e.clientX, e.clientY);
+    const idx = cell ? getCellFontIndex(cell.col, cell.row) : -1;
+    if (idx >= 0) {
+      const font = props.fonts[idx];
+      if (font) {
+        props.onSelectFont(font, { allowToggle: true });
+        return;
+      }
+    }
+    props.onClearSelection();
   }
 
   function onPointerCancel(e: PointerEvent): void {
@@ -523,10 +572,25 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (action.type === 'pan') {
       camX += action.dx / zoom;
       camY += action.dy / zoom;
+      hoveredFontIndex = getViewportCenterFontIndex();
+      clearWheelPanEndTimer();
+      wheelPanEndTimer = setTimeout(() => {
+        wheelPanEndTimer = null;
+        const centerIdx = getViewportCenterFontIndex();
+        hoveredFontIndex = centerIdx;
+        if (centerIdx >= 0) {
+          const font = props.fonts[centerIdx];
+          if (font) {
+            props.onSelectFont(font, { allowToggle: false });
+          }
+        }
+        scheduleRender();
+      }, WHEEL_PAN_END_MS);
       scheduleRender();
       return;
     }
 
+    clearWheelPanEndTimer();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     applyZoomAt(action.factor, mx, my);
@@ -561,6 +625,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     });
 
     onCleanup(() => {
+      clearWheelPanEndTimer();
       ro.disconnect();
       unsubFonts();
       canvasRef?.removeEventListener('wheel', onWheel);

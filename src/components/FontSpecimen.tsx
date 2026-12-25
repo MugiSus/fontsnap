@@ -1,13 +1,19 @@
 import { createEffect, createMemo, Match, Show, Switch } from 'solid-js';
 import type { FontVariant, SpecimenMetadataOptions } from '../types/font.ts';
 import { fontLoader } from '../services/fontLoader.ts';
-import { createSpecimenModel, SPECIMEN_CHARSET } from './specimenModel.ts';
+import {
+  createSpecimenModel,
+  getClusterAbbrev,
+  SPECIMEN_CHARSET,
+} from './specimenModel.ts';
 import type { SpecimenVariant } from './specimenModel.ts';
 
 export type { SpecimenVariant };
 
 export interface FontSpecimenProps {
   font: FontVariant;
+  /** Optional base (selected) font rendered underneath in translucent blue when comparing against a hovered font */
+  compareBaseFont?: FontVariant | null;
   previewText: string;
   weight?: number;
   size?: number;
@@ -57,9 +63,39 @@ export function FontSpecimen(props: FontSpecimenProps) {
     'font-style': model().font.style,
   }));
 
+  const compareBaseModel = createMemo(() => {
+    const base = props.compareBaseFont;
+    if (!base) return null;
+    return createSpecimenModel(base, props.previewText, false, props.metadata);
+  });
+
+  const compareBaseFontFaceStyle = createMemo(() => {
+    const base = compareBaseModel();
+    if (!base) return null;
+    return {
+      'font-family': base.cssFontFamily,
+      'font-weight': String(base.effectiveWeight),
+      'font-style': base.font.style,
+    };
+  });
+
+  const clusterAbbrev = createMemo(() =>
+    getClusterAbbrev(props.font.clusterLabel),
+  );
+
+  // When comparing two different fonts with empty previewText, compare the shared
+  // 4-letter word "Type" (cap, descenders y/p, bowl, and counter) on the same baseline.
+  const compareText = createMemo(() => {
+    const trimmed = props.previewText.trim();
+    return trimmed.length > 0 ? trimmed : 'Type';
+  });
+
   const detailFontSize = createMemo(() => {
     if (props.size) return `${props.size}px`;
-    const len = model().displayText.length;
+    const activeText = props.compareBaseFont
+      ? compareText()
+      : model().displayText;
+    const len = activeText.length;
     if (len <= 2) return 'clamp(64px, 13vh, 132px)';
     if (len <= 6) return 'clamp(36px, 7.5vh, 72px)';
     if (len <= 14) return 'clamp(24px, 4.5vh, 44px)';
@@ -253,7 +289,9 @@ export function FontSpecimen(props: FontSpecimenProps) {
                 class='cluster-swatch cluster-swatch-detail'
                 style={{ background: props.font.clusterCssColor }}
                 title={`Cluster ${props.font.clusterId}`}
-              />
+              >
+                {clusterAbbrev()}
+              </span>
             </Show>
             <Show when={model().metadata.showLabel}>
               <div class='specimen-detail-title'>
@@ -273,35 +311,157 @@ export function FontSpecimen(props: FontSpecimenProps) {
           </div>
 
           <div class='specimen-detail-stage'>
-            <div
-              class='specimen-detail-preview'
-              style={{
-                ...fontFaceStyle(),
-                'font-size': detailFontSize(),
-              }}
+            <Show
+              when={compareBaseModel() && compareBaseFontFaceStyle()}
+              fallback={
+                <div
+                  class='specimen-detail-preview'
+                  style={{
+                    ...fontFaceStyle(),
+                    'font-size': detailFontSize(),
+                  }}
+                >
+                  {model().displayText}
+                </div>
+              }
             >
-              {model().displayText}
-            </div>
+              <div class='specimen-compare-stack'>
+                <div
+                  class='specimen-detail-preview specimen-compare-base'
+                  style={{
+                    ...compareBaseFontFaceStyle(),
+                    'font-size': detailFontSize(),
+                  }}
+                >
+                  {compareText()}
+                </div>
+                <div
+                  class='specimen-detail-preview specimen-compare-hover'
+                  style={{
+                    ...fontFaceStyle(),
+                    'font-size': detailFontSize(),
+                  }}
+                >
+                  {compareText()}
+                </div>
+              </div>
+            </Show>
           </div>
 
           <div class='specimen-detail-bottom'>
-            <div class='specimen-detail-meta'>
-              <Show when={model().metadata.showFamily}>
-                <div class='specimen-detail-family'>{props.font.family}</div>
-              </Show>
-              <Show when={model().metadata.showWeightStyle}>
-                <div class='specimen-detail-weight'>
-                  {model().effectiveWeightLabel}
-                </div>
+            <div class='specimen-detail-meta-stack'>
+              <Show
+                when={compareBaseModel()}
+                fallback={
+                  <>
+                    <div class='specimen-detail-meta'>
+                      <Show when={model().metadata.showFamily}>
+                        <div class='specimen-detail-family'>
+                          {props.font.family}
+                        </div>
+                      </Show>
+                      <Show when={model().metadata.showWeightStyle}>
+                        <div class='specimen-detail-weight'>
+                          {model().effectiveWeightLabel}
+                        </div>
+                      </Show>
+                    </div>
+                    <div
+                      class='specimen-detail-meta specimen-detail-meta-slot'
+                      aria-hidden='true'
+                    />
+                  </>
+                }
+              >
+                {(base) => (
+                  <>
+                    <div class='specimen-detail-meta is-compare-base'>
+                      <Show when={model().metadata.showFamily}>
+                        <div class='specimen-detail-family'>
+                          {base().font.family}
+                        </div>
+                      </Show>
+                      <Show when={model().metadata.showWeightStyle}>
+                        <div class='specimen-detail-weight'>
+                          {base().effectiveWeightLabel}
+                        </div>
+                      </Show>
+                    </div>
+                    <div class='specimen-detail-meta is-compare-hover'>
+                      <Show when={model().metadata.showFamily}>
+                        <div class='specimen-detail-family'>
+                          {props.font.family}
+                        </div>
+                      </Show>
+                      <Show when={model().metadata.showWeightStyle}>
+                        <div class='specimen-detail-weight'>
+                          {model().effectiveWeightLabel}
+                        </div>
+                      </Show>
+                    </div>
+                  </>
+                )}
               </Show>
             </div>
 
             <Show when={model().metadata.showCharset}>
-              <div class='specimen-detail-charset' style={fontFaceStyle()}>
-                <div>{SPECIMEN_CHARSET.upper}</div>
-                <div>{SPECIMEN_CHARSET.lower}</div>
-                <div>{SPECIMEN_CHARSET.digits}</div>
-              </div>
+              <Show
+                when={compareBaseFontFaceStyle()}
+                fallback={
+                  <div class='specimen-detail-charset' style={fontFaceStyle()}>
+                    <div>{SPECIMEN_CHARSET.upper}</div>
+                    <div>{SPECIMEN_CHARSET.lower}</div>
+                    <div>{SPECIMEN_CHARSET.digits}</div>
+                  </div>
+                }
+              >
+                {(baseStyle) => (
+                  <div class='specimen-detail-charset specimen-detail-charset-compare'>
+                    <div class='specimen-charset-row'>
+                      <div
+                        class='specimen-charset-line specimen-compare-base'
+                        style={baseStyle()}
+                      >
+                        {SPECIMEN_CHARSET.upper}
+                      </div>
+                      <div
+                        class='specimen-charset-line specimen-compare-hover'
+                        style={fontFaceStyle()}
+                      >
+                        {SPECIMEN_CHARSET.upper}
+                      </div>
+                    </div>
+                    <div class='specimen-charset-row'>
+                      <div
+                        class='specimen-charset-line specimen-compare-base'
+                        style={baseStyle()}
+                      >
+                        {SPECIMEN_CHARSET.lower}
+                      </div>
+                      <div
+                        class='specimen-charset-line specimen-compare-hover'
+                        style={fontFaceStyle()}
+                      >
+                        {SPECIMEN_CHARSET.lower}
+                      </div>
+                    </div>
+                    <div class='specimen-charset-row'>
+                      <div
+                        class='specimen-charset-line specimen-compare-base'
+                        style={baseStyle()}
+                      >
+                        {SPECIMEN_CHARSET.digits}
+                      </div>
+                      <div
+                        class='specimen-charset-line specimen-compare-hover'
+                        style={fontFaceStyle()}
+                      >
+                        {SPECIMEN_CHARSET.digits}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </Show>
             </Show>
           </div>
         </div>

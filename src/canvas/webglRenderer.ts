@@ -3,6 +3,7 @@ import {
   buildCanvasFontShorthand,
   computeCellGlyphSize,
   drawCenteredCanvasText,
+  getClusterAbbrev,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 
@@ -15,6 +16,14 @@ const HIRES_LAYER_PX = HIRES_TILE_PX * ATLAS_TILES_PER_SIDE; // 2048
 const HIRES_LAYERS = 4; // 4 * 64 = 256 high-res 256px slots (16 MB VRAM)
 const HIRES_THRESHOLD_PHYS_PX = 136;
 const RASTER_BUDGET_MS = 10.0;
+
+// Cluster badge atlas: 16x8 = 128 slots of 64x64 R8 tiles (512 KB VRAM)
+const BADGE_TILE_PX = 64;
+const BADGE_COLS = 16;
+const BADGE_ROWS = 8;
+const BADGE_MAX_SLOTS = BADGE_COLS * BADGE_ROWS;
+const BADGE_ATLAS_W = BADGE_TILE_PX * BADGE_COLS; // 1024
+const BADGE_ATLAS_H = BADGE_TILE_PX * BADGE_ROWS; // 512
 
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -95,6 +104,7 @@ precision highp sampler2DArray;
 
 uniform sampler2DArray uBaseAtlas;
 uniform sampler2DArray uHiResAtlas;
+uniform sampler2D uBadgeAtlas;
 uniform float uDpr;
 uniform float uSelectedIndex;
 uniform float uSelectedClusterId;
@@ -178,12 +188,7 @@ void main() {
     (drawLeft && localPx.x < borderWidth) ||
     (drawTop && localPx.y < borderWidth);
 
-  if (!isSelected && onBorder) {
-    outColor = vec4(borderColor, 1.0);
-    return;
-  }
-
-  // Crisp 2px keyboard focus ring on the keyboard-focused cell (WCAG 2.4.7)
+  // Crisp 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
   if (isHovered && uKeyboardFocus > 0.5) {
     float ring = 2.0;
     bool onFocusRing =
@@ -197,18 +202,38 @@ void main() {
     }
   }
 
-  // Bold solid AHC cluster color square at top-left corner (behind glyph ink)
+  if (!isSelected && onBorder) {
+    outColor = vec4(borderColor, 1.0);
+    return;
+  }
+
+  // Bold solid AHC cluster color square at top-left corner with white Libertinus Sans 2-letter badge.
+  // Occupies 50% of cell width when zoomed out (< 64px) so cluster colors pop, capped at 32px when zoomed in.
   float swatchLeft = (!isSelected && drawLeft) ? borderWidth : 0.0;
   float swatchTop = (!isSelected && drawTop) ? borderWidth : 0.0;
-  float swatchSize = clamp(vCellPx * 0.25, 5.0, 24.0);
+  float swatchSize = (vCellPx >= 4.0)
+    ? clamp(vCellPx * 0.5, 2.0, 32.0)
+    : 0.0;
   vec3 cellBg = bg;
   if (
+    swatchSize > 0.0 &&
     localPx.x >= swatchLeft &&
     localPx.x < swatchLeft + swatchSize &&
     localPx.y >= swatchTop &&
     localPx.y < swatchTop + swatchSize
   ) {
-    cellBg = mix(bg, vClusterColor, contentOpacity);
+    vec3 swatchColor = mix(bg, vClusterColor, contentOpacity);
+    if (vClusterId >= 0.0 && vClusterId < 128.0) {
+      vec2 badgeUv = (localPx - vec2(swatchLeft, swatchTop)) / swatchSize;
+      float cid = floor(vClusterId + 0.5);
+      float bRow = floor(cid / 16.0);
+      float bCol = cid - bRow * 16.0;
+      vec2 atlasUv = vec2((bCol + badgeUv.x) / 16.0, (bRow + badgeUv.y) / 8.0);
+      float badgeAlpha = texture(uBadgeAtlas, atlasUv).r;
+      // Keep white badge text crisp even on dimmed (0.1) swatches
+      swatchColor = mix(swatchColor, vec3(1.0), badgeAlpha);
+    }
+    cellBg = swatchColor;
   }
 
   float physCellPx = vCellPx * max(uDpr, 1.0);
@@ -324,6 +349,11 @@ export class WebGLFontMapRenderer {
   private readonly hiResEnabled: boolean;
   private hiResAtlasTex: WebGLTexture | null = null;
   private readonly hiResTotalSlots: number;
+  private readonly badgeAtlasTex: WebGLTexture;
+  private readonly badgeCtx: CanvasRenderingContext2D;
+  private readonly badgeAlphaBuf = new Uint8Array(
+    BADGE_TILE_PX * BADGE_TILE_PX,
+  );
 
   // Uniform locations
   private readonly uResolution: WebGLUniformLocation | null;
@@ -332,6 +362,7 @@ export class WebGLFontMapRenderer {
   private readonly uCellSize: WebGLUniformLocation | null;
   private readonly uBaseAtlas: WebGLUniformLocation | null;
   private readonly uHiResAtlas: WebGLUniformLocation | null;
+  private readonly uBadgeAtlas: WebGLUniformLocation | null;
   private readonly uDpr: WebGLUniformLocation | null;
   private readonly uSelectedIndex: WebGLUniformLocation | null;
   private readonly uSelectedClusterId: WebGLUniformLocation | null;
@@ -385,6 +416,7 @@ export class WebGLFontMapRenderer {
     this.uCellSize = gl.getUniformLocation(this.program, 'uCellSize');
     this.uBaseAtlas = gl.getUniformLocation(this.program, 'uBaseAtlas');
     this.uHiResAtlas = gl.getUniformLocation(this.program, 'uHiResAtlas');
+    this.uBadgeAtlas = gl.getUniformLocation(this.program, 'uBadgeAtlas');
     this.uDpr = gl.getUniformLocation(this.program, 'uDpr');
     this.uSelectedIndex = gl.getUniformLocation(this.program, 'uSelectedIndex');
     this.uSelectedClusterId = gl.getUniformLocation(
@@ -440,6 +472,26 @@ export class WebGLFontMapRenderer {
     const baseCtx = baseCanvas.getContext('2d', { willReadFrequently: true });
     if (!baseCtx) throw new Error('Failed to create base offscreen 2D context');
     this.baseCtx = baseCtx;
+
+    const badgeCanvas = document.createElement('canvas');
+    badgeCanvas.width = BADGE_TILE_PX;
+    badgeCanvas.height = BADGE_TILE_PX;
+    const badgeCtx = badgeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!badgeCtx) {
+      throw new Error('Failed to create badge offscreen 2D context');
+    }
+    this.badgeCtx = badgeCtx;
+
+    const badgeTex = gl.createTexture();
+    if (!badgeTex) throw new Error('Failed to create badge atlas texture');
+    gl.bindTexture(gl.TEXTURE_2D, badgeTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, BADGE_ATLAS_W, BADGE_ATLAS_H);
+    this.badgeAtlasTex = badgeTex;
 
     const maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     this.hiResEnabled = maxTexSize >= HIRES_LAYER_PX;
@@ -525,6 +577,61 @@ export class WebGLFontMapRenderer {
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.hiResSlotFloatBuf, gl.DYNAMIC_DRAW);
+
+    this.uploadClusterBadges(fonts);
+  }
+
+  refreshClusterBadges(fonts: readonly FontVariant[]): void {
+    this.uploadClusterBadges(fonts);
+  }
+
+  private uploadClusterBadges(fonts: readonly FontVariant[]): void {
+    const gl = this.gl;
+    const seen = new Set<number>();
+    const ctx = this.badgeCtx;
+    const buf = this.badgeAlphaBuf;
+
+    gl.bindTexture(gl.TEXTURE_2D, this.badgeAtlasTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+    for (let i = 0; i < fonts.length; i++) {
+      const f = fonts[i];
+      const cid = f.clusterId;
+      if (cid < 0 || cid >= BADGE_MAX_SLOTS || seen.has(cid)) continue;
+      seen.add(cid);
+
+      const abbrev = getClusterAbbrev(f.clusterLabel);
+      ctx.clearRect(0, 0, BADGE_TILE_PX, BADGE_TILE_PX);
+      if (abbrev) {
+        ctx.fillStyle = '#000000';
+        ctx.font = "700 38px 'Libertinus Sans', Georgia, ui-serif, serif";
+        drawCenteredCanvasText(
+          ctx,
+          abbrev,
+          BADGE_TILE_PX / 2,
+          BADGE_TILE_PX / 2,
+        );
+      }
+
+      const rgba = ctx.getImageData(0, 0, BADGE_TILE_PX, BADGE_TILE_PX).data;
+      for (let p = 0; p < buf.length; p++) {
+        buf[p] = rgba[p * 4 + 3];
+      }
+
+      const bRow = Math.floor(cid / BADGE_COLS);
+      const bCol = cid - bRow * BADGE_COLS;
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        bCol * BADGE_TILE_PX,
+        bRow * BADGE_TILE_PX,
+        BADGE_TILE_PX,
+        BADGE_TILE_PX,
+        gl.RED,
+        gl.UNSIGNED_BYTE,
+        buf,
+      );
+    }
   }
 
   setPreviewText(previewText: string): void {
@@ -764,12 +871,16 @@ export class WebGLFontMapRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hiResAtlasTex);
 
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.badgeAtlasTex);
+
     gl.uniform2f(this.uResolution, state.widthCss, state.heightCss);
     gl.uniform2f(this.uCam, state.camX, state.camY);
     gl.uniform1f(this.uZoom, state.zoom);
     gl.uniform1f(this.uCellSize, state.cellSize);
     gl.uniform1i(this.uBaseAtlas, 0);
     gl.uniform1i(this.uHiResAtlas, 1);
+    gl.uniform1i(this.uBadgeAtlas, 2);
     gl.uniform1f(this.uDpr, state.dpr);
     gl.uniform1f(this.uSelectedIndex, state.selectedIndex);
     gl.uniform1f(this.uSelectedClusterId, state.selectedClusterId);
@@ -795,6 +906,7 @@ export class WebGLFontMapRenderer {
     const gl = this.gl;
     if (this.baseAtlasTex) gl.deleteTexture(this.baseAtlasTex);
     if (this.hiResAtlasTex) gl.deleteTexture(this.hiResAtlasTex);
+    gl.deleteTexture(this.badgeAtlasTex);
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.staticInstanceVbo);
     gl.deleteBuffer(this.hiResSlotVbo);

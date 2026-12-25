@@ -751,7 +751,7 @@ async function main() {
   }
 
   const dataset: FontDataset = {
-    version: '5.2.0',
+    version: '5.2.2',
     generatedAt: new Date().toISOString(),
     algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${reducer.name}+${layoutEngine.name}`,
     gridCols: cols,

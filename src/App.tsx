@@ -1,7 +1,8 @@
-import { createMemo, For, onMount, Show } from 'solid-js';
+import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
 import { FontSpecimen } from './components/FontSpecimen.tsx';
 import { FontMapCanvas } from './components/FontMapCanvas.tsx';
 import { createFontExplorerState } from './state/appState.ts';
+import type { FontVariant } from './types/font.ts';
 import { getSelectionKeyId, WEIGHT_NAMES, WEIGHT_STEPS } from './types/font.ts';
 
 const WEIGHT_BUTTON_LABELS: Record<number, string> = {
@@ -39,6 +40,21 @@ function DownloadIcon() {
 
 export function App() {
   const explorer = createFontExplorerState();
+  const [hoveredFont, setHoveredFont] = createSignal<FontVariant | null>(null);
+
+  const specimenDisplayFont = createMemo(
+    () => hoveredFont() ?? explorer.selectedFont(),
+  );
+
+  const specimenCompareBaseFont = createMemo(() => {
+    const hovered = hoveredFont();
+    const selected = explorer.selectedFont();
+    if (!hovered || !selected) return null;
+    if (hovered.id === selected.id && hovered.weight === selected.weight) {
+      return null;
+    }
+    return selected;
+  });
 
   const downloadAllUrl = createMemo(() => {
     const families = Array.from(
@@ -120,12 +136,13 @@ export function App() {
         <aside class='left-column'>
           <section class='specimen-pane' aria-label='Font Specimen'>
             <Show
-              when={explorer.selectedFont()}
+              when={specimenDisplayFont()}
               fallback={<div class='loading-state'>Select a font</div>}
             >
               {(font) => (
                 <FontSpecimen
                   font={font()}
+                  compareBaseFont={specimenCompareBaseFont()}
                   previewText={explorer.previewText()}
                   selected={true}
                   variant='detail'
@@ -224,6 +241,7 @@ export function App() {
                   selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
                   onSelectFont={explorer.selectFromMap}
+                  onHoverFont={setHoveredFont}
                   onClearSelection={explorer.clearSelection}
                 />
               </Show>

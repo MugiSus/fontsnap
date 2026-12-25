@@ -1,7 +1,7 @@
 import type { GlyphBitmap } from '../features/hogGlyphExtractor.ts';
 
 const ATTR_DISPLAY_MAP: Readonly<Record<string, string>> = {
-  technical: 'Robotic',
+  technical: 'Technical',
   modern: 'Modern',
   formal: 'Formal',
   sharp: 'Sharp',
@@ -19,10 +19,9 @@ const ATTR_DISPLAY_MAP: Readonly<Record<string, string>> = {
   fresh: 'Fresh',
   artistic: 'Artistic',
   charming: 'Charming',
-  complex: 'Ornate',
+  complex: 'Complex',
   thin: 'Thin',
   wide: 'Wide',
-  'attention-grabbing': 'Bold',
 };
 
 function zScoreColumns(matrix: readonly number[][]): number[][] {
@@ -114,8 +113,6 @@ export function labelFontClipClusters(
     const serifZ = meanZ[nameToIdx.get('serif') ?? -1] ?? 0;
     const cursiveZ = meanZ[nameToIdx.get('cursive') ?? -1] ?? 0;
     const displayZ = meanZ[nameToIdx.get('display') ?? -1] ?? 0;
-    const strongZ = meanZ[nameToIdx.get('strong') ?? -1] ?? 0;
-    const angularZ = meanZ[nameToIdx.get('angular') ?? -1] ?? 0;
 
     let baseNoun: string;
     if (monoRatio >= 0.4) {
@@ -123,7 +120,7 @@ export function labelFontClipClusters(
     } else if (topCat === 'handwriting' || cursiveZ > 0.75) {
       baseNoun = 'Script';
     } else if (topCat === 'serif' || serifZ > 0.55) {
-      baseNoun = strongZ > 0.7 && angularZ > 0.4 ? 'Slab Serif' : 'Serif';
+      baseNoun = 'Serif';
     } else if (topCat === 'display' && displayZ > 0.35) {
       baseNoun = 'Display';
     } else if (topCat === 'sans-serif') {
@@ -138,12 +135,6 @@ export function labelFontClipClusters(
       const attr = attributeNames[j];
       const label = ATTR_DISPLAY_MAP[attr];
       if (!label) continue;
-      if (
-        baseNoun === 'Slab Serif' &&
-        (attr === 'strong' || attr === 'angular')
-      ) {
-        continue;
-      }
       const score = meanZ[j];
       if (score > bestScore) {
         bestScore = score;

@@ -3,6 +3,7 @@ import {
   buildCanvasFontShorthand,
   computeCellGlyphSize,
   drawCenteredCanvasText,
+  getClusterAbbrev,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 
@@ -117,10 +118,19 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       const baseAlpha = isDimmed ? 0.1 : 1.0;
       ctx.globalAlpha = baseAlpha;
 
-      if (font.clusterCssColor) {
-        const swatch = Math.max(5, Math.min(24, cellPx * 0.25));
+      if (font.clusterCssColor && cellPx >= 4) {
+        const swatch = Math.max(2, Math.min(32, cellPx * 0.5));
         ctx.fillStyle = font.clusterCssColor;
         ctx.fillRect(x, y, swatch, swatch);
+        const abbrev = getClusterAbbrev(font.clusterLabel);
+        if (abbrev) {
+          ctx.save();
+          ctx.globalAlpha = 1.0;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 ${Math.round(swatch * 0.58)}px 'Libertinus Sans', Georgia, ui-serif, serif`;
+          drawCenteredCanvasText(ctx, abbrev, x + swatch / 2, y + swatch / 2);
+          ctx.restore();
+        }
       }
 
       const cellText = resolveDisplayText(previewText, font);

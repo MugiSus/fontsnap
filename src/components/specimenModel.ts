@@ -29,6 +29,23 @@ export const SPECIMEN_CHARSET = {
 export const DEFAULT_SPECIMEN_TEXT = 'Aa';
 
 /**
+ * Derives a 2-letter badge abbreviation from a cluster label
+ * (e.g. "Wide Sans-ish" -> "Ws", "Gentle Serif-ish" -> "Gs", "Serif-ish" -> "Se").
+ */
+export function getClusterAbbrev(label?: string): string {
+  if (!label) return '';
+  const cleaned = label.replace(/-ish$/i, '').trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0].toUpperCase()}${words[1][0].toLowerCase()}`;
+  }
+  if (words.length === 1 && words[0].length >= 2) {
+    return `${words[0][0].toUpperCase()}${words[0][1].toLowerCase()}`;
+  }
+  return words[0]?.[0]?.toUpperCase() ?? '';
+}
+
+/**
  * Derives a 2-character periodic-table-style symbol from a font family name
  * (e.g. "Inter" -> "In", "Libre Baskerville" -> "Li", "K2D" -> "K2").
  */

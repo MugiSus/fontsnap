@@ -29,6 +29,7 @@ export interface FontMapCanvasProps {
     font: FontVariant,
     options?: { allowToggle?: boolean },
   ) => void;
+  onHoverFont?: (font: FontVariant | null) => void;
   onClearSelection: () => void;
 }
 
@@ -63,6 +64,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (rafId === null) {
       rafId = requestAnimationFrame(renderFrame);
     }
+  }
+
+  function setHoveredIndex(nextIdx: number): void {
+    if (nextIdx === hoveredFontIndex) return;
+    hoveredFontIndex = nextIdx;
+    props.onHoverFont?.(nextIdx >= 0 ? (props.fonts[nextIdx] ?? null) : null);
+    scheduleRender();
   }
 
   function resolveFontIndex(cell: GridCoord | null): number {
@@ -114,7 +122,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     isKeyboardFocus = true;
     const idx = resolveInitialKeyboardIndex();
     if (idx >= 0) {
-      hoveredFontIndex = idx;
+      setHoveredIndex(idx);
       const font = props.fonts[idx];
       if (font) {
         const sel = props.selectedSelection;
@@ -131,8 +139,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   function handleCanvasBlur(): void {
     if (isKeyboardFocus) {
       isKeyboardFocus = false;
-      hoveredFontIndex = -1;
-      scheduleRender();
+      setHoveredIndex(-1);
     }
   }
 
@@ -168,7 +175,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       const targetFont = props.fonts[targetIdx];
       if (!targetFont) return;
 
-      hoveredFontIndex = targetIdx;
+      setHoveredIndex(targetIdx);
       camera.ensureCellVisible(targetFont.gridX, targetFont.gridY);
       const sel = props.selectedSelection;
       const isSel =
@@ -233,11 +240,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     onRenderNeeded: scheduleRender,
     onNavigatingChange: setIsNavigating,
     onHoverCellChange: (cell) => {
-      const nextIdx = resolveFontIndex(cell);
-      if (nextIdx !== hoveredFontIndex) {
-        hoveredFontIndex = nextIdx;
-        scheduleRender();
-      }
+      setHoveredIndex(resolveFontIndex(cell));
     },
     onCommitCenterCell: (cell) => {
       const idx = resolveFontIndex(cell);
@@ -359,14 +362,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         ? (fontIdToIndex.get(sel.fontId) ?? -1)
         : -1;
 
-    // Hover highlights its cluster (1.0 vs 0.1) without changing selection;
-    // when idle with no hover, falls back to the selected font's cluster.
+    // Hover (mouse, keyboard arrow focus, or pan center) highlights its cluster
+    // (1.0 vs 0.1). Leaving the canvas restores all cells to 1.0 opacity.
     const hoveredClusterId =
       hoveredFontIndex >= 0
         ? (props.fonts[hoveredFontIndex]?.clusterId ?? -1)
         : -1;
-    const activeHighlightClusterId =
-      hoveredClusterId >= 0 ? hoveredClusterId : props.selectedClusterId;
+    const activeHighlightClusterId = hoveredClusterId;
 
     const isFontReady = (font: FontVariant, displayText: string) =>
       fontLoader.isReady(font, displayText, font.weight);
@@ -466,7 +468,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       map.set(fonts[i].id, i);
     }
     fontIdToIndex = map;
-    hoveredFontIndex = -1;
+    setHoveredIndex(-1);
     currentMapWeight = weight;
 
     webglRenderer?.setFonts(fonts, gridIndex, gridCols, gridRows);
@@ -537,6 +539,20 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       }
       scheduleRender();
     });
+
+    // Re-rasterize cluster badge atlas once Libertinus Sans finishes loading
+    void document.fonts
+      .load(
+        "700 38px 'Libertinus Sans'",
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz',
+      )
+      .then(() => {
+        if (webglRenderer && props.fonts.length > 0) {
+          webglRenderer.refreshClusterBadges(props.fonts);
+          scheduleRender();
+        }
+      })
+      .catch(() => {});
 
     onCleanup(() => {
       camera.dispose();

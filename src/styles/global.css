@@ -190,8 +190,18 @@ body,
 }
 
 .cluster-swatch-detail {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-family: 'Libertinus Sans', Georgia, ui-serif, serif;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  user-select: none;
 }
 
 .cluster-swatch-sm {
@@ -249,13 +259,43 @@ body,
 }
 
 .specimen-detail-preview {
-  line-height: 1.05;
+  line-height: 1.4;
+  padding: 0.15em 0.12em;
   text-align: center;
   color: #000000;
   max-width: 100%;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.specimen-compare-stack {
+  position: relative;
+  display: grid;
+  align-items: baseline;
+  justify-items: center;
+  max-width: 100%;
+}
+
+.specimen-compare-stack > .specimen-detail-preview {
+  grid-area: 1 / 1;
+}
+
+.specimen-compare-stack > .specimen-compare-hover {
+  height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow-y: visible;
+}
+
+.specimen-compare-base {
+  color: rgba(0, 96, 255, 0.45);
+}
+
+.specimen-compare-hover {
+  color: rgba(235, 35, 45, 0.52);
+  mix-blend-mode: multiply;
 }
 
 .specimen-detail-bottom {
@@ -267,11 +307,28 @@ body,
   gap: 8px;
 }
 
+.specimen-detail-meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .specimen-detail-meta {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
+  height: 24px;
+}
+
+.specimen-detail-meta.is-compare-base .specimen-detail-family,
+.specimen-detail-meta.is-compare-base .specimen-detail-weight {
+  color: #0055e5;
+}
+
+.specimen-detail-meta.is-compare-hover .specimen-detail-family,
+.specimen-detail-meta.is-compare-hover .specimen-detail-weight {
+  color: #d91e2a;
 }
 
 .specimen-detail-family {
@@ -306,6 +363,34 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.specimen-detail-charset-compare > .specimen-charset-row {
+  display: grid;
+  align-items: baseline;
+  height: 1.38em;
+  line-height: 1.38em;
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.specimen-charset-line {
+  grid-area: 1 / 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+}
+
+.specimen-charset-row > .specimen-compare-base {
+  color: rgba(0, 96, 255, 0.5);
+}
+
+.specimen-charset-row > .specimen-compare-hover {
+  height: 0;
+  color: rgba(235, 35, 45, 0.55);
+  mix-blend-mode: multiply;
 }
 
 /* Selection History list */
@@ -601,8 +686,9 @@ body,
   }
 
   .cluster-swatch-detail {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
+    font-size: 14px;
   }
 
   .specimen-detail-stage {
@@ -612,6 +698,10 @@ body,
   .specimen-detail-bottom {
     padding: 8px 12px 10px;
     gap: 5px;
+  }
+
+  .specimen-detail-meta {
+    height: 20px;
   }
 
   .specimen-detail-family {

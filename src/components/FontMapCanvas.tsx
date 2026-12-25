@@ -18,8 +18,10 @@ export interface FontMapCanvasProps {
   mapWeight: WeightStep;
   previewText: string;
   selectedSelection: FontSelectionKey | null;
+  selectedClusterId: number;
   focusRequest: FocusRequest | null;
   onSelectFont: (font: FontVariant) => void;
+  onClearSelection: () => void;
 }
 
 const BASE_CELL_SIZE = 96;
@@ -276,6 +278,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         zoom,
         cellSize: BASE_CELL_SIZE,
         selectedIndex,
+        selectedClusterId: props.selectedClusterId,
         hoveredIndex: hoveredFontIndex,
       });
 
@@ -298,6 +301,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         cellSize: BASE_CELL_SIZE,
         previewText: props.previewText,
         selectedIndex,
+        selectedClusterId: props.selectedClusterId,
         hoveredIndex: hoveredFontIndex,
       });
     }
@@ -366,9 +370,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     scheduleRender();
   });
 
-  // Re-render on selection change
+  // Re-render on selection or cluster highlight change
   createEffect(() => {
     void props.selectedSelection;
+    void props.selectedClusterId;
     scheduleRender();
   });
 
@@ -480,13 +485,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     isDragging = false;
     if (!didDrag) {
       const cell = screenToCell(e.clientX, e.clientY);
-      if (cell) {
-        const idx = getCellFontIndex(cell.col, cell.row);
-        if (idx >= 0) {
-          const font = props.fonts[idx];
-          if (font) props.onSelectFont(font);
+      const idx = cell ? getCellFontIndex(cell.col, cell.row) : -1;
+      if (idx >= 0) {
+        const font = props.fonts[idx];
+        if (font) {
+          props.onSelectFont(font);
+          return;
         }
       }
+      props.onClearSelection();
     }
   }
 

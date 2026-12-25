@@ -106,7 +106,7 @@ export function App() {
           <section class='specimen-pane' aria-label='Font Specimen'>
             <Show
               when={explorer.selectedFont()}
-              fallback={<div class='loading-state'>SELECT A FONT</div>}
+              fallback={<div class='loading-state'>Select a font</div>}
             >
               {(font) => (
                 <FontSpecimen
@@ -206,8 +206,10 @@ export function App() {
                   mapWeight={map().weight}
                   previewText={explorer.previewText()}
                   selectedSelection={explorer.selectedSelection()}
+                  selectedClusterId={explorer.selectedFont()?.clusterId ?? -1}
                   focusRequest={explorer.focusRequest()}
                   onSelectFont={explorer.selectFromMap}
+                  onClearSelection={explorer.clearSelection}
                 />
               </Show>
             )}

@@ -20,6 +20,7 @@ export interface Fallback2DRenderParams {
   cellSize: number;
   previewText: string;
   selectedIndex: number;
+  selectedClusterId: number;
   hoveredIndex: number;
 }
 
@@ -42,6 +43,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
     cellSize,
     previewText,
     selectedIndex,
+    selectedClusterId,
     hoveredIndex,
   } = params;
 
@@ -89,6 +91,14 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
         ctx.fillRect(x, y, cellPx, cellPx);
       }
 
+      const isDimmed =
+        !isSelected &&
+        selectedClusterId >= 0 &&
+        font.clusterId !== selectedClusterId;
+
+      ctx.save();
+      if (isDimmed) ctx.globalAlpha = 0.2;
+
       if (font.clusterCssColor) {
         const swatch = Math.max(5, Math.min(24, cellPx * 0.25));
         ctx.fillStyle = font.clusterCssColor;
@@ -98,6 +108,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
       ctx.fillText(display, x + cellPx / 2, y + cellPx / 2, cellPx - 10);
+      ctx.restore();
     }
   }
 

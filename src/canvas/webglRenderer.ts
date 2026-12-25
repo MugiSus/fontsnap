@@ -22,9 +22,9 @@ precision highp float;
 layout(location = 0) in vec2 aQuadPos;
 // Per-instance static: (gridX, gridY)
 layout(location = 1) in vec2 aGridPos;
-// Per-instance static: (fontIndex, borderFlags)
+// Per-instance static: (fontIndex, borderFlags, clusterId)
 // borderFlags: bit 0 = drawLeft (no left neighbor), bit 1 = drawTop (no top neighbor)
-layout(location = 2) in vec2 aFontMeta;
+layout(location = 2) in vec3 aFontMeta;
 // Per-instance static: AHC JzCzhz cluster color (sRGB [0..1])
 layout(location = 3) in vec3 aClusterColor;
 // Per-instance dynamic: hi-res 256px slot index (-1.0 -> use full-resident 128px base atlas)
@@ -39,6 +39,7 @@ uniform float uCellSize;
 out vec2 vUv;
 out float vFontIndex;
 out float vBorderFlags;
+out float vClusterId;
 out vec3 vClusterColor;
 out float vHiResSlot;
 out float vCellPx;
@@ -58,6 +59,7 @@ void main() {
     vUv = vec2(0.0);
     vFontIndex = -1.0;
     vBorderFlags = 0.0;
+    vClusterId = -1.0;
     vClusterColor = vec3(0.0);
     vHiResSlot = -1.0;
     vCellPx = 0.0;
@@ -75,6 +77,7 @@ void main() {
   vUv = aQuadPos;
   vFontIndex = aFontMeta.x;
   vBorderFlags = aFontMeta.y;
+  vClusterId = aFontMeta.z;
   vClusterColor = aClusterColor;
   vHiResSlot = aHiResSlot;
   vCellPx = p1.x - p0.x;
@@ -89,6 +92,7 @@ uniform sampler2DArray uBaseAtlas;
 uniform sampler2DArray uHiResAtlas;
 uniform float uDpr;
 uniform float uSelectedIndex;
+uniform float uSelectedClusterId;
 uniform float uHoveredIndex;
 uniform float uAtlasTilesPerSide;
 uniform float uTilesPerLayer;
@@ -98,6 +102,7 @@ uniform float uHiResTilePx;
 in vec2 vUv;
 in float vFontIndex;
 in float vBorderFlags;
+in float vClusterId;
 in vec3 vClusterColor;
 in float vHiResSlot;
 in float vCellPx;
@@ -138,6 +143,11 @@ float sampleFromAtlas(
 void main() {
   bool isSelected = abs(vFontIndex - uSelectedIndex) < 0.5;
   bool isHovered = !isSelected && abs(vFontIndex - uHoveredIndex) < 0.5;
+  bool isDimmed =
+    !isSelected &&
+    uSelectedClusterId >= 0.0 &&
+    abs(vClusterId - uSelectedClusterId) >= 0.5;
+  float contentOpacity = isDimmed ? 0.2 : 1.0;
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
@@ -170,7 +180,7 @@ void main() {
     localPx.y >= swatchTop &&
     localPx.y < swatchTop + swatchSize
   ) {
-    outColor = vec4(vClusterColor, 1.0);
+    outColor = vec4(mix(bg, vClusterColor, contentOpacity), 1.0);
     return;
   }
 
@@ -195,7 +205,7 @@ void main() {
     );
   }
 
-  outColor = vec4(mix(bg, fg, alpha), 1.0);
+  outColor = vec4(mix(bg, fg, alpha * contentOpacity), 1.0);
 }
 `;
 
@@ -208,6 +218,7 @@ export interface WebGLRenderState {
   zoom: number;
   cellSize: number;
   selectedIndex: number;
+  selectedClusterId: number;
   hoveredIndex: number;
 }
 
@@ -295,6 +306,7 @@ export class WebGLFontMapRenderer {
   private readonly uHiResAtlas: WebGLUniformLocation | null;
   private readonly uDpr: WebGLUniformLocation | null;
   private readonly uSelectedIndex: WebGLUniformLocation | null;
+  private readonly uSelectedClusterId: WebGLUniformLocation | null;
   private readonly uHoveredIndex: WebGLUniformLocation | null;
   private readonly uAtlasTilesPerSide: WebGLUniformLocation | null;
   private readonly uTilesPerLayer: WebGLUniformLocation | null;
@@ -345,6 +357,10 @@ export class WebGLFontMapRenderer {
     this.uHiResAtlas = gl.getUniformLocation(this.program, 'uHiResAtlas');
     this.uDpr = gl.getUniformLocation(this.program, 'uDpr');
     this.uSelectedIndex = gl.getUniformLocation(this.program, 'uSelectedIndex');
+    this.uSelectedClusterId = gl.getUniformLocation(
+      this.program,
+      'uSelectedClusterId',
+    );
     this.uHoveredIndex = gl.getUniformLocation(this.program, 'uHoveredIndex');
     this.uAtlasTilesPerSide = gl.getUniformLocation(
       this.program,
@@ -365,18 +381,18 @@ export class WebGLFontMapRenderer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-    // Static per-instance stride = 7 floats (28 bytes): [gridX, gridY, fontIndex, borderFlags, r, g, b]
+    // Static per-instance stride = 8 floats (32 bytes): [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b]
     gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 28, 0);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 0);
     gl.vertexAttribDivisor(1, 1);
 
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 28, 8);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 32, 8);
     gl.vertexAttribDivisor(2, 1);
 
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 28, 16);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 32, 20);
     gl.vertexAttribDivisor(3, 1);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
@@ -423,7 +439,7 @@ export class WebGLFontMapRenderer {
     const count = fonts.length;
     this.fontCount = count;
 
-    const instanceData = new Float32Array(count * 7);
+    const instanceData = new Float32Array(count * 8);
     for (let i = 0; i < count; i++) {
       const f = fonts[i];
       const col = f.gridX;
@@ -443,14 +459,15 @@ export class WebGLFontMapRenderer {
       const borderFlags = (hasLeftNeighbor ? 0 : 1) | (hasTopNeighbor ? 0 : 2);
       const color = f.clusterColor ?? [0, 0, 0];
 
-      const off = i * 7;
+      const off = i * 8;
       instanceData[off] = col;
       instanceData[off + 1] = row;
       instanceData[off + 2] = i;
       instanceData[off + 3] = borderFlags;
-      instanceData[off + 4] = color[0];
-      instanceData[off + 5] = color[1];
-      instanceData[off + 6] = color[2];
+      instanceData[off + 4] = f.clusterId;
+      instanceData[off + 5] = color[0];
+      instanceData[off + 6] = color[1];
+      instanceData[off + 7] = color[2];
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
@@ -715,6 +732,7 @@ export class WebGLFontMapRenderer {
     gl.uniform1i(this.uHiResAtlas, 1);
     gl.uniform1f(this.uDpr, state.dpr);
     gl.uniform1f(this.uSelectedIndex, state.selectedIndex);
+    gl.uniform1f(this.uSelectedClusterId, state.selectedClusterId);
     gl.uniform1f(this.uHoveredIndex, state.hoveredIndex);
     gl.uniform1f(this.uAtlasTilesPerSide, ATLAS_TILES_PER_SIDE);
     gl.uniform1f(this.uTilesPerLayer, TILES_PER_LAYER);

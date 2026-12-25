@@ -52,6 +52,7 @@ export interface FontExplorerState {
   selectFromMap: (font: FontVariant) => void;
   selectFromHistory: (selection: FontSelectionKey) => void;
   removeFromHistory: (selection: FontSelectionKey) => void;
+  clearSelection: () => void;
   initialize: () => Promise<void>;
 }
 
@@ -311,6 +312,10 @@ export function createFontExplorerState(): FontExplorerState {
     });
   };
 
+  const clearSelection = () => {
+    setSelectedSelection(null);
+  };
+
   const initialize = async () => {
     try {
       const [loaded, savedHistory] = await Promise.all([
@@ -370,6 +375,7 @@ export function createFontExplorerState(): FontExplorerState {
     selectFromMap,
     selectFromHistory,
     removeFromHistory,
+    clearSelection,
     initialize,
   };
 }

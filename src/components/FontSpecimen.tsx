@@ -178,13 +178,14 @@ export function FontSpecimen(props: FontSpecimenProps) {
                 viewBox='0 0 16 16'
                 fill='none'
                 stroke='currentColor'
-                stroke-width='1.6'
+                stroke-width='1.5'
                 stroke-linecap='square'
                 stroke-linejoin='miter'
                 aria-hidden='true'
               >
-                <path d='M6 3.5h6.5V10' />
-                <path d='M12.5 3.5 4.5 11.5' />
+                <circle cx='8' cy='8' r='6' />
+                <ellipse cx='8' cy='8' rx='2.75' ry='6' />
+                <path d='M2 8h12' />
               </svg>
             </a>
             <a

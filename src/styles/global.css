@@ -148,7 +148,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 8px 8px 8px 16px;
   border-bottom: 1px solid #000000;
   flex-shrink: 0;
 }
@@ -162,7 +162,6 @@ body,
   color: #000000;
   text-decoration: none;
   padding: 6px;
-  margin-right: -6px;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -330,7 +329,6 @@ body,
   border: none;
   background: transparent;
   color: inherit;
-  opacity: 0.5;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -338,7 +336,6 @@ body,
 }
 
 .specimen-history-remove:hover {
-  opacity: 1;
   background: rgba(128, 128, 128, 0.18);
 }
 
@@ -358,7 +355,6 @@ body,
   background: transparent;
   color: inherit;
   text-decoration: none;
-  opacity: 0.55;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -367,7 +363,6 @@ body,
 }
 
 .specimen-history-action-link:hover {
-  opacity: 1;
   background: rgba(128, 128, 128, 0.18);
 }
 
@@ -558,13 +553,12 @@ body,
   }
 
   .history-header {
-    padding: 6px 12px;
+    padding: 6px 6px 6px 12px;
   }
 
   .history-download-link {
     font-size: 10px;
     padding: 4px;
-    margin-right: -4px;
   }
 
   .specimen-detail-header {

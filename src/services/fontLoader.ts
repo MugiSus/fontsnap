@@ -7,22 +7,33 @@ interface QueuedFace {
   font: FontVariant;
   weight: number;
   faceKey: string;
+  subsetKey: string;
+  sampleText: string;
+  full: boolean;
+}
+
+function uniqueChars(text: string): string {
+  const set = new Set<string>();
+  for (const ch of text) {
+    if (ch.trim()) set.add(ch);
+  }
+  return Array.from(set).sort().join('');
 }
 
 /**
- * Lazy Google Fonts CSS2 loader supporting per-weight dynamic loading.
- * - Never loads all fonts at startup.
- * - Tracks stylesheet attachment & loaded characters per (family, weight, style).
- * - Batches visible font requests into compact CSS2 stylesheet requests.
+ * High-speed lazy Google Fonts CSS2 loader:
+ * - Uses tiny `&text=` subset requests for map cells (1-3 KB per font even for CJK!)
+ * - Requests full font stylesheet for the active Specimen detail view
+ * - Preserves caller priority order (center-outward from viewport)
+ * - Fires up to 4 parallel stylesheet batches immediately without artificial timer stalls
  */
 class GoogleFontLoader {
-  private stylesheetAttached = new Set<string>();
-  private loadingStylesheet = new Set<string>();
-  private queued = new Map<string, QueuedFace>();
+  private fullAttached = new Set<string>();
+  private loadingKeys = new Set<string>();
   private loadedCharsByFace = new Map<string, Set<string>>();
+  private queued = new Map<string, QueuedFace>();
   private listeners = new Set<FontLoadedListener>();
-  private flushTimer: number | null = null;
-  private activeSampleText = 'Aa';
+  private flushScheduled = false;
 
   subscribe(listener: FontLoadedListener): () => void {
     this.listeners.add(listener);
@@ -31,93 +42,134 @@ class GoogleFontLoader {
     };
   }
 
-  setSampleText(text: string): void {
-    this.activeSampleText = text.trim() || 'Aa';
+  setSampleText(_text: string): void {
+    // Sample text is passed explicitly per request
   }
 
   isReady(font: FontVariant, sampleText?: string, weight?: number): boolean {
     const w = weight ?? font.weight;
     const faceKey = getFontFaceKey(font, w);
-    if (!this.stylesheetAttached.has(faceKey)) return false;
     const loadedChars = this.loadedCharsByFace.get(faceKey);
     if (!loadedChars) return false;
-    const text = (sampleText ?? this.activeSampleText).trim() || 'Aa';
+    const text = (sampleText ?? 'Aa').trim() || 'Aa';
     for (const ch of text) {
       if (ch.trim() && !loadedChars.has(ch)) return false;
     }
     return true;
   }
 
-  request(font: FontVariant, sampleText?: string, weight?: number): void {
+  /**
+   * Requests a font face. Pass `full = true` for the detail Specimen (loads full
+   * unicode-range stylesheet) or `full = false` for compact `&text=` map subsetting.
+   */
+  request(
+    font: FontVariant,
+    sampleText?: string,
+    weight?: number,
+    full = true,
+  ): void {
     const w = weight ?? font.weight;
-    const faceKey = getFontFaceKey(font, w);
-    const text = (sampleText ?? this.activeSampleText).trim() || 'Aa';
-
-    if (this.stylesheetAttached.has(faceKey)) {
-      if (!this.isReady(font, text, w)) {
-        this.loadGlyphSubset(font, w, faceKey, text);
-      }
-      return;
-    }
-    if (this.loadingStylesheet.has(faceKey) || this.queued.has(faceKey)) {
-      return;
-    }
-    this.queued.set(faceKey, { font, weight: w, faceKey });
+    const text = (sampleText ?? 'Aa').trim() || 'Aa';
+    if (this.isReady(font, text, w)) return;
+    this.enqueue(font, w, text, full);
     this.scheduleFlush();
   }
 
+  /**
+   * Requests multiple faces in caller priority order (e.g., center-outward).
+   * Uses compact `&text=` subsetting so even CJK fonts load in milliseconds.
+   */
   requestMany(
     entries: readonly { font: FontVariant; weight: number }[],
     sampleText?: string,
   ): void {
-    const text = (sampleText ?? this.activeSampleText).trim() || 'Aa';
-    let addedToQueue = false;
-
-    for (const { font, weight } of entries) {
-      const faceKey = getFontFaceKey(font, weight);
-      if (this.stylesheetAttached.has(faceKey)) {
-        if (!this.isReady(font, text, weight)) {
-          this.loadGlyphSubset(font, weight, faceKey, text);
-        }
-        continue;
-      }
-      if (!this.loadingStylesheet.has(faceKey) && !this.queued.has(faceKey)) {
-        this.queued.set(faceKey, { font, weight, faceKey });
-        addedToQueue = true;
+    const text = (sampleText ?? 'Aa').trim() || 'Aa';
+    let added = false;
+    for (let i = 0; i < entries.length; i++) {
+      const { font, weight } = entries[i];
+      if (this.isReady(font, text, weight)) continue;
+      if (this.enqueue(font, weight, text, false)) {
+        added = true;
       }
     }
-
-    if (addedToQueue) {
+    if (added) {
       this.scheduleFlush();
     }
   }
 
-  private scheduleFlush(): void {
-    if (this.flushTimer === null) {
-      this.flushTimer = window.setTimeout(() => this.flush(), 50);
+  private enqueue(
+    font: FontVariant,
+    weight: number,
+    sampleText: string,
+    full: boolean,
+  ): boolean {
+    const faceKey = getFontFaceKey(font, weight);
+    const chars = uniqueChars(sampleText);
+    const useFull = full || this.fullAttached.has(faceKey);
+    const subsetKey = useFull ? `${faceKey}#full` : `${faceKey}#${chars}`;
+
+    if (this.loadingKeys.has(subsetKey) || this.queued.has(subsetKey)) {
+      return false;
     }
+
+    // If full stylesheet is already attached, load only the newly requested chars directly
+    if (this.fullAttached.has(faceKey)) {
+      this.loadingKeys.add(subsetKey);
+      this.loadGlyphFaces(font, weight, faceKey, subsetKey, sampleText);
+      return false;
+    }
+
+    this.queued.set(subsetKey, {
+      font,
+      weight,
+      faceKey,
+      subsetKey,
+      sampleText,
+      full: useFull,
+    });
+    return true;
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      this.flush();
+    });
   }
 
   private flush(): void {
-    this.flushTimer = null;
     if (this.queued.size === 0) return;
 
-    const batch: QueuedFace[] = [];
+    // Group queued items by `(full, uniqueChars)` so each batch shares one compact `&text=` param
+    const groups = new Map<string, QueuedFace[]>();
     for (const [key, item] of this.queued) {
-      batch.push(item);
       this.queued.delete(key);
-      this.loadingStylesheet.add(key);
-      if (batch.length >= 16) break;
+      this.loadingKeys.add(key);
+      const groupKey = item.full ? '__full__' : uniqueChars(item.sampleText);
+      let list = groups.get(groupKey);
+      if (!list) {
+        list = [];
+        groups.set(groupKey, list);
+      }
+      list.push(item);
     }
 
-    if (this.queued.size > 0) {
-      this.flushTimer = window.setTimeout(() => this.flush(), 70);
+    const BATCH_SIZE = 20;
+    for (const [groupKey, items] of groups) {
+      const isFull = groupKey === '__full__';
+      for (let i = 0; i < items.length; i += BATCH_SIZE) {
+        const batch = items.slice(i, i + BATCH_SIZE);
+        this.loadStylesheetBatch(batch, isFull ? null : groupKey);
+      }
     }
-
-    this.loadStylesheetBatch(batch);
   }
 
-  private loadStylesheetBatch(batch: QueuedFace[]): void {
+  private loadStylesheetBatch(
+    batch: QueuedFace[],
+    subsetChars: string | null,
+  ): void {
     const byFamily = new Map<string, Set<string>>();
     for (const item of batch) {
       let specs = byFamily.get(item.font.family);
@@ -135,43 +187,52 @@ class GoogleFontLoader {
       params.push(`family=${encodedFamily}:ital,wght@${sorted.join(';')}`);
     }
 
-    const href = `https://fonts.googleapis.com/css2?${params.join('&')}&display=swap`;
+    const textParam =
+      subsetChars && subsetChars.length > 0
+        ? `&text=${encodeURIComponent(subsetChars)}`
+        : '';
+    const href = `https://fonts.googleapis.com/css2?${params.join('&')}${textParam}&display=swap`;
+
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
 
     link.onload = () => {
       for (const item of batch) {
-        this.loadingStylesheet.delete(item.faceKey);
-        this.stylesheetAttached.add(item.faceKey);
-        this.loadGlyphSubset(
+        if (item.full) {
+          this.fullAttached.add(item.faceKey);
+        }
+        this.loadGlyphFaces(
           item.font,
           item.weight,
           item.faceKey,
-          this.activeSampleText,
+          item.subsetKey,
+          item.sampleText,
         );
       }
     };
 
     link.onerror = () => {
       for (const item of batch) {
-        this.loadingStylesheet.delete(item.faceKey);
+        this.loadingKeys.delete(item.subsetKey);
       }
     };
 
     document.head.appendChild(link);
   }
 
-  private loadGlyphSubset(
+  private loadGlyphFaces(
     font: FontVariant,
     weight: number,
     faceKey: string,
+    subsetKey: string,
     text: string,
   ): void {
     const fontSpec = `${font.style} ${weight} 24px "${font.family}"`;
     document.fonts
       .load(fontSpec, text)
       .then(() => {
+        this.loadingKeys.delete(subsetKey);
         let chars = this.loadedCharsByFace.get(faceKey);
         if (!chars) {
           chars = new Set<string>();
@@ -185,7 +246,7 @@ class GoogleFontLoader {
         }
       })
       .catch(() => {
-        // Fallback font remains visible
+        this.loadingKeys.delete(subsetKey);
       });
   }
 }

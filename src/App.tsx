@@ -4,6 +4,18 @@ import { FontMapCanvas } from './components/FontMapCanvas.tsx';
 import { createFontExplorerState } from './state/appState.ts';
 import { getSelectionKeyId, WEIGHT_NAMES, WEIGHT_STEPS } from './types/font.ts';
 
+const WEIGHT_BUTTON_LABELS: Record<number, string> = {
+  100: '1',
+  200: '2',
+  300: '3',
+  400: 'R',
+  500: '5',
+  600: '6',
+  700: 'B',
+  800: '8',
+  900: '9',
+};
+
 function DownloadIcon() {
   return (
     <svg
@@ -69,7 +81,8 @@ export function App() {
         >
           <For each={WEIGHT_STEPS}>
             {(weight) => {
-              const stepNumber = weight / 100;
+              const label =
+                WEIGHT_BUTTON_LABELS[weight] ?? String(weight / 100);
               const isSelected = () => explorer.activeMapWeight() === weight;
               return (
                 <button
@@ -80,7 +93,7 @@ export function App() {
                   title={`${WEIGHT_NAMES[weight] ?? weight} (${weight}) map`}
                   onClick={() => explorer.setActiveMapWeight(weight)}
                 >
-                  {stepNumber}
+                  {label}
                 </button>
               );
             }}
@@ -177,17 +190,26 @@ export function App() {
             }
           >
             {(map) => (
-              <FontMapCanvas
-                fonts={map().fonts}
-                gridIndex={map().gridIndex}
-                gridCols={map().gridCols}
-                gridRows={map().gridRows}
-                mapWeight={map().weight}
-                previewText={explorer.previewText()}
-                selectedSelection={explorer.selectedSelection()}
-                focusRequest={explorer.focusRequest()}
-                onSelectFont={explorer.selectFromMap}
-              />
+              <Show
+                when={map().fonts.length > 0}
+                fallback={
+                  <div class='loading-state'>
+                    No fonts available for this script and weight
+                  </div>
+                }
+              >
+                <FontMapCanvas
+                  fonts={map().fonts}
+                  gridIndex={map().gridIndex}
+                  gridCols={map().gridCols}
+                  gridRows={map().gridRows}
+                  mapWeight={map().weight}
+                  previewText={explorer.previewText()}
+                  selectedSelection={explorer.selectedSelection()}
+                  focusRequest={explorer.focusRequest()}
+                  onSelectFont={explorer.selectFromMap}
+                />
+              </Show>
             )}
           </Show>
         </section>

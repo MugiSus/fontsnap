@@ -14,6 +14,8 @@ export interface FontVariant {
   weight: number;
   /** All upright numeric weights supported by this family on Google Fonts */
   availableWeights: number[];
+  /** Supported Google Fonts script subsets (e.g. "latin", "japanese", "cyrillic") */
+  subsets: string[];
   /** Font style */
   style: FontStyle;
   /** Human-readable weight & style label, e.g. "Regular 400", "Bold 700" */

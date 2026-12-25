@@ -123,6 +123,7 @@ interface CandidateFont {
   family: string;
   weight: number;
   availableWeights: number[];
+  subsets: string[];
   style: FontStyle;
   weightLabel: string;
   category: string;
@@ -536,11 +537,14 @@ async function main() {
       ),
     ).sort((a, b) => a - b);
 
+    const subsets = (fam.subsets ?? []).filter((s) => s !== 'menu');
+
     candidates.push({
       id: `${fam.family}:${weight}:${style}`,
       family: fam.family,
       weight,
       availableWeights: uprightWeights.length > 0 ? uprightWeights : [weight],
+      subsets,
       style,
       weightLabel: formatWeightStyle(weight, style),
       category,
@@ -687,6 +691,7 @@ async function main() {
     family: entry.candidate.family,
     weight: entry.candidate.weight,
     availableWeights: entry.candidate.availableWeights,
+    subsets: entry.candidate.subsets,
     style: entry.candidate.style,
     weightLabel: entry.candidate.weightLabel,
     category: entry.candidate.category,
@@ -735,7 +740,7 @@ async function main() {
   }
 
   const dataset: FontDataset = {
-    version: '5.0.0',
+    version: '5.1.0',
     generatedAt: new Date().toISOString(),
     algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${reducer.name}+${layoutEngine.name}`,
     gridCols: cols,

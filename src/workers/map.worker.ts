@@ -5,14 +5,17 @@ import type { FontDataset } from '../types/font.ts';
 export type MapWorkerRequest =
   | {
       type: 'load-dataset';
+      requestId: number;
       url: string;
     }
   | {
       type: 'index-dataset';
+      requestId: number;
       dataset: FontDataset;
     }
   | {
       type: 'shufflesnap';
+      requestId: number;
       points: Point2D[];
       cols: number;
       rows: number;
@@ -22,16 +25,22 @@ export type MapWorkerRequest =
 export type MapWorkerResponse =
   | {
       type: 'dataset-ready';
+      requestId: number;
       dataset: FontDataset;
       gridIndex: Int32Array;
     }
   | {
       type: 'dataset-error';
+      requestId: number;
       message: string;
     }
   | {
       type: 'shufflesnap-done';
+      requestId: number;
+      cols: number;
+      rows: number;
       cells: { col: number; row: number }[];
+      gridIndex: Int32Array;
       elapsedMs: number;
     };
 
@@ -67,6 +76,7 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
       const gridIndex = buildGridIndex(dataset);
       const response: MapWorkerResponse = {
         type: 'dataset-ready',
+        requestId: msg.requestId,
         dataset,
         gridIndex,
       };
@@ -74,6 +84,7 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
     } catch (err) {
       const response: MapWorkerResponse = {
         type: 'dataset-error',
+        requestId: msg.requestId,
         message: err instanceof Error ? err.message : 'Unknown worker error',
       };
       self.postMessage(response);
@@ -85,6 +96,7 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
     const gridIndex = buildGridIndex(msg.dataset);
     const response: MapWorkerResponse = {
       type: 'dataset-ready',
+      requestId: msg.requestId,
       dataset: msg.dataset,
       gridIndex,
     };
@@ -103,11 +115,22 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
       tol: 1e-12,
       normalize: 'bbox',
     });
+    const gridIndex = new Int32Array(msg.cols * msg.rows).fill(-1);
+    for (let i = 0; i < cells.length; i++) {
+      const { col, row } = cells[i];
+      if (col >= 0 && col < msg.cols && row >= 0 && row < msg.rows) {
+        gridIndex[row * msg.cols + col] = i;
+      }
+    }
     const response: MapWorkerResponse = {
       type: 'shufflesnap-done',
+      requestId: msg.requestId,
+      cols: msg.cols,
+      rows: msg.rows,
       cells,
+      gridIndex,
       elapsedMs: performance.now() - t0,
     };
-    self.postMessage(response);
+    self.postMessage(response, { transfer: [gridIndex.buffer] });
   }
 };

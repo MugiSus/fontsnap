@@ -13,7 +13,7 @@ const BASE_LAYER_PX = BASE_TILE_PX * ATLAS_TILES_PER_SIDE; // 1024
 const HIRES_LAYER_PX = HIRES_TILE_PX * ATLAS_TILES_PER_SIDE; // 2048
 const HIRES_LAYERS = 4; // 4 * 64 = 256 high-res 256px slots (16 MB VRAM)
 const HIRES_THRESHOLD_PHYS_PX = 136;
-const RASTER_BUDGET_MS = 6.0;
+const RASTER_BUDGET_MS = 10.0;
 
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;

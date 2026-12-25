@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from 'solid-js';
+import { createEffect, createMemo, createSignal } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type {
   FontDataset,
@@ -10,9 +10,15 @@ import { getSelectionKeyId, withFontWeight } from '../types/font.ts';
 import { loadFontDataset } from '../services/datasetService.ts';
 import { getSavedHistory, saveHistory } from '../services/db.ts';
 import { fontLoader } from '../services/fontLoader.ts';
+import { mapWorkerClient } from '../services/mapWorkerClient.ts';
+import {
+  analyzePreviewScripts,
+  fontSupportsScriptFilter,
+} from '../services/scriptDetector.ts';
 
 export interface ActiveWeightMap {
   weight: WeightStep;
+  filterKey: string;
   gridCols: number;
   gridRows: number;
   fonts: FontVariant[];
@@ -54,8 +60,11 @@ const MAX_HISTORY_ITEMS = 100;
 /**
  * Single Source of Truth for Font ShuffleSnap application state.
  * - `activeMapWeight` switches the ShuffleSnap map to that weight's dedicated grid.
+ * - When `previewText` contains non-ASCII scripts (e.g. Japanese, Korean, Cyrillic,
+ *   Arabic, Greek, Latin-Extended), filters to compatible fonts and recomputes a
+ *   fresh ShuffleSnap grid in the persistent Web Worker (cached per weight+script).
  * - `selectedSelection` and `historySelections` store `(fontId, weight)` pairs so
- *   switching the map weight NEVER mutates existing History items or the selected Specimen.
+ *   switching map weights never mutates History items or the selected Specimen.
  */
 export function createFontExplorerState(): FontExplorerState {
   const [dataset, setDataset] = createSignal<FontDataset | null>(null);
@@ -70,9 +79,14 @@ export function createFontExplorerState(): FontExplorerState {
   const [focusRequest, setFocusRequest] = createSignal<FocusRequest | null>(
     null,
   );
+  const [filteredMap, setFilteredMap] = createSignal<ActiveWeightMap | null>(
+    null,
+  );
   const [error, setError] = createSignal<string | null>(null);
 
   let focusSeq = 0;
+  let recomputeSeq = 0;
+  const filteredMapCache = new Map<string, ActiveWeightMap>();
 
   const fontById = createMemo(() => {
     const map = new Map<string, FontVariant>();
@@ -84,8 +98,10 @@ export function createFontExplorerState(): FontExplorerState {
     return map;
   });
 
-  // Dedicated ShuffleSnap map for the currently active weight (100..900)
-  const activeMap = createMemo<ActiveWeightMap | null>(() => {
+  const scriptFilter = createMemo(() => analyzePreviewScripts(previewText()));
+
+  // Precomputed full map for the active weight (used instantly when no script filter is active)
+  const defaultWeightMap = createMemo<ActiveWeightMap | null>(() => {
     const data = dataset();
     if (!data) return null;
     const weight = activeMapWeight();
@@ -98,6 +114,7 @@ export function createFontExplorerState(): FontExplorerState {
       }
       return {
         weight,
+        filterKey: 'default',
         gridCols: data.gridCols,
         gridRows: data.gridRows,
         fonts: data.fonts,
@@ -120,11 +137,93 @@ export function createFontExplorerState(): FontExplorerState {
 
     return {
       weight,
+      filterKey: 'default',
       gridCols,
       gridRows,
       fonts,
       gridIndex,
     };
+  });
+
+  // Recompute a dedicated ShuffleSnap grid in Web Worker whenever scriptFilter is non-default
+  createEffect(() => {
+    const data = dataset();
+    const filter = scriptFilter();
+    const weight = activeMapWeight();
+
+    if (!data || filter.isDefault) {
+      recomputeSeq += 1;
+      setFilteredMap(null);
+      return;
+    }
+
+    const cacheKey = `${weight}:${filter.key}`;
+    const cached = filteredMapCache.get(cacheKey);
+    if (cached) {
+      recomputeSeq += 1;
+      setFilteredMap(cached);
+      return;
+    }
+
+    const matched: FontVariant[] = [];
+    for (let i = 0; i < data.fonts.length; i++) {
+      const f = data.fonts[i];
+      if (
+        f.availableWeights.includes(weight) &&
+        fontSupportsScriptFilter(f, filter)
+      ) {
+        matched.push(f);
+      }
+    }
+
+    if (matched.length === 0) {
+      const emptyMap: ActiveWeightMap = {
+        weight,
+        filterKey: filter.key,
+        gridCols: 0,
+        gridRows: 0,
+        fonts: [],
+        gridIndex: new Int32Array(0),
+      };
+      filteredMapCache.set(cacheKey, emptyMap);
+      setFilteredMap(emptyMap);
+      return;
+    }
+
+    const cols = Math.max(1, Math.ceil(Math.sqrt(matched.length)));
+    const rows = Math.max(1, Math.ceil(matched.length / cols));
+    const points = matched.map((f) => ({ x: f.embedX, y: f.embedY }));
+    const seq = ++recomputeSeq;
+
+    void mapWorkerClient
+      .runShuffleSnap(points, cols, rows, 0)
+      .then((res) => {
+        if (seq !== recomputeSeq) return;
+        const snappedFonts = matched.map((base, idx) =>
+          withFontWeight(base, weight, res.cells[idx].col, res.cells[idx].row),
+        );
+        const nextMap: ActiveWeightMap = {
+          weight,
+          filterKey: filter.key,
+          gridCols: res.cols,
+          gridRows: res.rows,
+          fonts: snappedFonts,
+          gridIndex: res.gridIndex,
+        };
+        filteredMapCache.set(cacheKey, nextMap);
+        setFilteredMap(nextMap);
+      })
+      .catch(() => {
+        // Keep previous map on unexpected worker error
+      });
+  });
+
+  const activeMap = createMemo<ActiveWeightMap | null>(() => {
+    const filter = scriptFilter();
+    if (!filter.isDefault) {
+      return filteredMap() ?? defaultWeightMap();
+    }
+    return defaultWeightMap();
   });
 
   const selectedFont = createMemo<FontVariant | null>(() => {
@@ -152,14 +251,12 @@ export function createFontExplorerState(): FontExplorerState {
 
   const setPreviewText = (value: string) => {
     setPreviewTextSignal(value);
-    fontLoader.setSampleText(value);
     const current = selectedFont();
     if (current) {
-      fontLoader.request(current, value, current.weight);
+      fontLoader.request(current, value, current.weight, true);
     }
   };
 
-  // Switches only the displayed ShuffleSnap weight map (does NOT mutate history or specimen)
   const setActiveMapWeight = (weight: WeightStep) => {
     setActiveMapWeightSignal(weight);
   };
@@ -172,7 +269,7 @@ export function createFontExplorerState(): FontExplorerState {
     if (!base) return;
 
     setSelectedSelection(selection);
-    fontLoader.request(base, previewText(), selection.weight);
+    fontLoader.request(base, previewText(), selection.weight, true);
 
     const targetKey = getSelectionKeyId(selection);
     setHistorySelections((prev) => {
@@ -239,6 +336,7 @@ export function createFontExplorerState(): FontExplorerState {
             initialBase,
             previewText(),
             validHistory[0].weight,
+            true,
           );
         }
       } else if (loaded.dataset.fonts.length > 0) {

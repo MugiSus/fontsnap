@@ -1,4 +1,4 @@
-# Font ShuffleSnap
+# Font x ShuffleSnap
 
 [fontsnap.mugisus.me](https://fontsnap.mugisus.me/) — Google Fonts を対象とした、ShuffleSnap による二次元フォント探索 Web アプリケーション。
 

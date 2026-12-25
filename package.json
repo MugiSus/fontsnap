@@ -18,6 +18,7 @@
     "precompute": "node scripts/precompute-fonts.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
     "culori": "^4.0.2",
     "solid-js": "^1.9.21",
     "umap-js": "^1.4.0"

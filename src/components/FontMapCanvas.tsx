@@ -59,7 +59,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let hoveredFontIndex = -1;
 
   // Reusable per-frame buffers
-  const visibleEntries: { idx: number; distSq: number }[] = [];
+  const visibleEntries: { idx: number; order: number }[] = [];
   const visibleIndices: number[] = [];
   const visibleFontsToLoad: { font: FontVariant; weight: number }[] = [];
 
@@ -214,23 +214,18 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       Math.ceil((camY + heightCss / zoom) / BASE_CELL_SIZE),
     );
 
-    // Viewport center in grid coordinates -> sort radially center-outward
-    const centerCol = (camX + widthCss / (2 * zoom)) / BASE_CELL_SIZE - 0.5;
-    const centerRow = (camY + heightCss / (2 * zoom)) / BASE_CELL_SIZE - 0.5;
-
+    // Deterministic spatial scatter across the viewport (avoids top-left sweep or circular ripple)
     for (let r = minRow; r <= maxRow; r++) {
       const rowOff = r * cols;
-      const dr = r - centerRow;
-      const drSq = dr * dr;
       for (let c = minCol; c <= maxCol; c++) {
         const idx = props.gridIndex[rowOff + c];
         if (idx < 0) continue;
-        const dc = c - centerCol;
-        visibleEntries.push({ idx, distSq: dc * dc + drSq });
+        const hash = Math.imul(idx ^ 0x9e3779b9, 2654435761) >>> 0;
+        visibleEntries.push({ idx, order: hash });
       }
     }
 
-    visibleEntries.sort((a, b) => a.distSq - b.distSq);
+    visibleEntries.sort((a, b) => a.order - b.order);
 
     for (let i = 0; i < visibleEntries.length; i++) {
       const idx = visibleEntries[i].idx;

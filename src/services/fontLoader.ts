@@ -156,12 +156,39 @@ class GoogleFontLoader {
       list.push(item);
     }
 
-    const BATCH_SIZE = 20;
+    // Pack stylesheet requests up to ~1600 URL chars (~40-50 families per CSS2 request)
+    // so an entire viewport loads in 1-2 parallel round-trips instead of many waves
+    const MAX_URL_LENGTH = 1600;
+    const BASE_URL_OVERHEAD = 64;
+
     for (const [groupKey, items] of groups) {
       const isFull = groupKey === '__full__';
-      for (let i = 0; i < items.length; i += BATCH_SIZE) {
-        const batch = items.slice(i, i + BATCH_SIZE);
-        this.loadStylesheetBatch(batch, isFull ? null : groupKey);
+      const subsetChars = isFull ? null : groupKey;
+      const textParamLen =
+        subsetChars && subsetChars.length > 0
+          ? `&text=${encodeURIComponent(subsetChars)}`.length
+          : 0;
+
+      let currentBatch: QueuedFace[] = [];
+      let currentLen = BASE_URL_OVERHEAD + textParamLen;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const estParamLen = encodeURIComponent(item.font.family).length + 24;
+        if (
+          currentBatch.length > 0 &&
+          currentLen + estParamLen > MAX_URL_LENGTH
+        ) {
+          this.loadStylesheetBatch(currentBatch, subsetChars);
+          currentBatch = [];
+          currentLen = BASE_URL_OVERHEAD + textParamLen;
+        }
+        currentBatch.push(item);
+        currentLen += estParamLen;
+      }
+
+      if (currentBatch.length > 0) {
+        this.loadStylesheetBatch(currentBatch, subsetChars);
       }
     }
   }

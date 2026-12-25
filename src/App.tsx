@@ -215,7 +215,49 @@ export function App() {
       </header>
 
       <main class='flex min-h-0 w-full flex-1 flex-col xl:flex-row'>
-        <aside class='order-2 flex h-[clamp(210px,36dvh,320px)] w-full shrink-0 flex-row border-t border-black xl:order-none xl:h-full xl:w-[calc((100dvh-64px)/2)] xl:max-w-[45vw] xl:flex-col xl:border-t-0 xl:border-r'>
+        <section
+          class='relative min-h-0 min-w-0 flex-1 overflow-hidden bg-white xl:order-2 xl:h-full'
+          aria-label='Font ShuffleSnap Map'
+        >
+          <Show
+            when={explorer.activeMap()}
+            fallback={
+              <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
+                {explorer.error()
+                  ? `Error: ${explorer.error()}`
+                  : 'Loading fonts...'}
+              </div>
+            }
+          >
+            {(map) => (
+              <Show
+                when={map().fonts.length > 0}
+                fallback={
+                  <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
+                    No fonts available for this script and weight
+                  </div>
+                }
+              >
+                <FontMapCanvas
+                  fonts={map().fonts}
+                  gridIndex={map().gridIndex}
+                  gridCols={map().gridCols}
+                  gridRows={map().gridRows}
+                  mapWeight={map().weight}
+                  previewText={explorer.previewText()}
+                  selectedSelection={explorer.selectedSelection()}
+                  selectedClusterId={activeSelectedClusterId()}
+                  focusRequest={explorer.focusRequest()}
+                  onSelectFont={explorer.selectFromMap}
+                  onHoverFont={setHoveredFont}
+                  onClearSelection={explorer.clearSelection}
+                />
+              </Show>
+            )}
+          </Show>
+        </section>
+
+        <aside class='flex h-[clamp(210px,36dvh,320px)] w-full shrink-0 flex-row border-t border-black xl:order-1 xl:h-full xl:w-[calc((100dvh-64px)/2)] xl:max-w-[45vw] xl:flex-col xl:border-t-0 xl:border-r'>
           <section
             class='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-black xl:border-r-0 xl:border-b'
             aria-label='Font Specimen'
@@ -313,48 +355,6 @@ export function App() {
             </div>
           </section>
         </aside>
-
-        <section
-          class='relative order-1 min-h-0 min-w-0 flex-1 overflow-hidden bg-white xl:order-none xl:h-full'
-          aria-label='Font ShuffleSnap Map'
-        >
-          <Show
-            when={explorer.activeMap()}
-            fallback={
-              <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
-                {explorer.error()
-                  ? `Error: ${explorer.error()}`
-                  : 'Loading fonts...'}
-              </div>
-            }
-          >
-            {(map) => (
-              <Show
-                when={map().fonts.length > 0}
-                fallback={
-                  <div class='flex size-full items-center justify-center text-[13px] text-[#666666]'>
-                    No fonts available for this script and weight
-                  </div>
-                }
-              >
-                <FontMapCanvas
-                  fonts={map().fonts}
-                  gridIndex={map().gridIndex}
-                  gridCols={map().gridCols}
-                  gridRows={map().gridRows}
-                  mapWeight={map().weight}
-                  previewText={explorer.previewText()}
-                  selectedSelection={explorer.selectedSelection()}
-                  selectedClusterId={activeSelectedClusterId()}
-                  focusRequest={explorer.focusRequest()}
-                  onSelectFont={explorer.selectFromMap}
-                  onHoverFont={setHoveredFont}
-                  onClearSelection={explorer.clearSelection}
-                />
-              </Show>
-            )}
-          </Show>
-        </section>
       </main>
     </div>
   );

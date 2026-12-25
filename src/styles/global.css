@@ -1,3 +1,11 @@
+@font-face {
+  font-family: 'WeightUI';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/weight-ui.woff2') format('woff2');
+}
+
 *,
 *::before,
 *::after {
@@ -81,7 +89,9 @@ body,
   border: none;
   background: #ffffff;
   color: #000000;
-  font-family: inherit;
+  font-family:
+    'WeightUI', ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   display: flex;

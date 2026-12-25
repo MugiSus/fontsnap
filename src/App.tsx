@@ -199,8 +199,8 @@ export function App() {
             fallback={
               <div class='loading-state'>
                 {explorer.error()
-                  ? `ERROR: ${explorer.error()}`
-                  : 'LOADING FONTS...'}
+                  ? `Error: ${explorer.error()}`
+                  : 'Loading fonts...'}
               </div>
             }
           >

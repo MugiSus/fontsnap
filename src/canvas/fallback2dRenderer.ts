@@ -73,7 +73,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
     cellPx >= 16 ? 4 : Math.max(1, Math.floor(cellPx * 0.25));
 
   // Pass 1: solid +4px bottom-right hard shadow behind occupied cells
-  ctx.fillStyle = '#D8D8D8';
+  ctx.fillStyle = '#B0B0B0';
   for (let r = minRow; r <= maxRow; r++) {
     const y = (r * cellSize - camY) * zoom + shadowOffset;
     const rowOff = r * gridCols;
@@ -139,7 +139,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
   }
 
   // Crisp 1px grid lines
-  ctx.strokeStyle = '#D8D8D8';
+  ctx.strokeStyle = '#B0B0B0';
   ctx.lineWidth = 1;
   ctx.beginPath();
   const gridLeft = Math.max(0, (minCol * cellSize - camX) * zoom);

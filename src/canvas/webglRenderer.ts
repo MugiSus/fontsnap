@@ -148,7 +148,7 @@ float sampleFromAtlas(
 
 void main() {
   if (uShadowPass > 0.5) {
-    outColor = vec4(vec3(0.847), 1.0);
+    outColor = vec4(vec3(0.6902), 1.0);
     return;
   }
 
@@ -162,7 +162,7 @@ void main() {
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
-  vec3 borderColor = vec3(0.847);
+  vec3 borderColor = vec3(0.6902);
 
   // Crisp 1px borders: right & bottom on every cell, plus left/top wherever there is no adjacent cell
   vec2 localPx = vUv * vCellPx;

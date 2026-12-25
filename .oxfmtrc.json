@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "jsxSingleQuote": true,
+  "tabWidth": 2,
+  "semi": true,
+  "trailingComma": "all",
+  "printWidth": 80,
+  "sortPackageJson": false,
+  "ignorePatterns": ["node_modules/", "dist/", "build/", ".wrangler/", "coverage/", "public/data/", "pnpm-lock.yaml"],
+  "overrides": [
+    {
+      "files": ["**/*.json"],
+      "options": {
+        "printWidth": 120
+      }
+    }
+  ]
+}

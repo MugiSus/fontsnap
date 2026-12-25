@@ -1,0 +1,197 @@
+import { createMemo, For, onMount, Show } from 'solid-js';
+import { FontSpecimen } from './components/FontSpecimen.tsx';
+import { FontMapCanvas } from './components/FontMapCanvas.tsx';
+import { createFontExplorerState } from './state/appState.ts';
+import { getSelectionKeyId, WEIGHT_NAMES, WEIGHT_STEPS } from './types/font.ts';
+
+function DownloadIcon() {
+  return (
+    <svg
+      class='download-icon'
+      width='13'
+      height='13'
+      viewBox='0 0 16 16'
+      fill='none'
+      stroke='currentColor'
+      stroke-width='1.6'
+      stroke-linecap='square'
+      stroke-linejoin='miter'
+      aria-hidden='true'
+    >
+      <path d='M8 2v8.5' />
+      <path d='M4.25 7.25 8 11l3.75-3.75' />
+      <path d='M2.5 13.5h11' />
+    </svg>
+  );
+}
+
+export function App() {
+  const explorer = createFontExplorerState();
+
+  const downloadAllUrl = createMemo(() => {
+    const families = Array.from(
+      new Set(explorer.historyItems().map((item) => item.font.family)),
+    );
+    if (families.length === 0) return null;
+    const encoded = families
+      .map((fam) => encodeURIComponent(fam).replace(/%20/g, '+'))
+      .join('|');
+    return `https://fonts.google.com/download?family=${encoded}`;
+  });
+
+  const selectedKey = createMemo(() => {
+    const sel = explorer.selectedSelection();
+    return sel ? getSelectionKeyId(sel) : null;
+  });
+
+  onMount(() => {
+    void explorer.initialize();
+  });
+
+  return (
+    <div class='app-shell'>
+      <header class='top-input-bar'>
+        <textarea
+          class='preview-textarea'
+          rows={1}
+          value={explorer.previewText()}
+          placeholder='Type preview text...'
+          aria-label='Preview text'
+          onInput={(e) => explorer.setPreviewText(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.preventDefault();
+          }}
+        />
+        <div
+          class='weight-selector'
+          role='group'
+          aria-label='Map weight selector'
+        >
+          <For each={WEIGHT_STEPS}>
+            {(weight) => {
+              const stepNumber = weight / 100;
+              const isSelected = () => explorer.activeMapWeight() === weight;
+              return (
+                <button
+                  type='button'
+                  class={`weight-btn${isSelected() ? ' is-selected' : ''}`}
+                  style={{ 'font-weight': String(weight) }}
+                  aria-pressed={isSelected()}
+                  title={`${WEIGHT_NAMES[weight] ?? weight} (${weight}) map`}
+                  onClick={() => explorer.setActiveMapWeight(weight)}
+                >
+                  {stepNumber}
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </header>
+
+      <main class='workspace'>
+        <aside class='left-column'>
+          <section class='specimen-pane' aria-label='Font Specimen'>
+            <Show
+              when={explorer.selectedFont()}
+              fallback={<div class='loading-state'>SELECT A FONT</div>}
+            >
+              {(font) => (
+                <FontSpecimen
+                  font={font()}
+                  previewText={explorer.previewText()}
+                  selected={true}
+                  variant='detail'
+                  metadata={{
+                    showLabel: true,
+                    showFamily: true,
+                    showWeightStyle: true,
+                    showCharset: true,
+                  }}
+                />
+              )}
+            </Show>
+          </section>
+
+          <section class='history-pane' aria-label='Selection History'>
+            <div class='history-header'>
+              <span class='panel-label-text'>History</span>
+              <Show
+                when={downloadAllUrl()}
+                fallback={
+                  <span class='history-download-link is-disabled'>
+                    Download All Fonts
+                    <DownloadIcon />
+                  </span>
+                }
+              >
+                {(url) => (
+                  <a
+                    class='history-download-link'
+                    href={url()}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    title='Download all fonts in selection history from Google Fonts'
+                  >
+                    Download All Fonts
+                    <DownloadIcon />
+                  </a>
+                )}
+              </Show>
+            </div>
+            <div class='history-list'>
+              <Show
+                when={explorer.historyItems().length > 0}
+                fallback={
+                  <div class='history-empty'>No fonts selected yet.</div>
+                }
+              >
+                <For each={explorer.historyItems()}>
+                  {(item) => (
+                    <FontSpecimen
+                      font={item.font}
+                      previewText={explorer.previewText()}
+                      selected={selectedKey() === item.key}
+                      variant='history'
+                      metadata={{ showFamily: true, showWeightStyle: true }}
+                      onClick={() => explorer.selectFromHistory(item.selection)}
+                      onRemove={() =>
+                        explorer.removeFromHistory(item.selection)
+                      }
+                    />
+                  )}
+                </For>
+              </Show>
+            </div>
+          </section>
+        </aside>
+
+        <section class='map-pane' aria-label='Font ShuffleSnap Map'>
+          <Show
+            when={explorer.activeMap()}
+            fallback={
+              <div class='loading-state'>
+                {explorer.error()
+                  ? `ERROR: ${explorer.error()}`
+                  : 'LOADING FONTS...'}
+              </div>
+            }
+          >
+            {(map) => (
+              <FontMapCanvas
+                fonts={map().fonts}
+                gridIndex={map().gridIndex}
+                gridCols={map().gridCols}
+                gridRows={map().gridRows}
+                mapWeight={map().weight}
+                previewText={explorer.previewText()}
+                selectedSelection={explorer.selectedSelection()}
+                focusRequest={explorer.focusRequest()}
+                onSelectFont={explorer.selectFromMap}
+              />
+            )}
+          </Show>
+        </section>
+      </main>
+    </div>
+  );
+}

@@ -41,6 +41,77 @@ function DownloadIcon() {
 export function App() {
   const explorer = createFontExplorerState();
   const [hoveredFont, setHoveredFont] = createSignal<FontVariant | null>(null);
+  const [activeHistoryIdx, setActiveHistoryIdx] = createSignal(0);
+
+  let weightGroupRef: HTMLDivElement | undefined = undefined;
+  let historyListRef: HTMLDivElement | undefined = undefined;
+
+  const clampedHistoryIdx = createMemo(() => {
+    const len = explorer.historyItems().length;
+    if (len === 0) return 0;
+    return Math.min(activeHistoryIdx(), len - 1);
+  });
+
+  function handleWeightKeyDown(e: KeyboardEvent, index: number): void {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIdx = (index + 1) % WEIGHT_STEPS.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIdx = (index - 1 + WEIGHT_STEPS.length) % WEIGHT_STEPS.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = WEIGHT_STEPS.length - 1;
+    }
+    if (nextIdx < 0) return;
+
+    e.preventDefault();
+    const nextWeight = WEIGHT_STEPS[nextIdx];
+    explorer.setActiveMapWeight(nextWeight);
+    const buttons =
+      weightGroupRef?.querySelectorAll<HTMLButtonElement>('.weight-btn');
+    buttons?.[nextIdx]?.focus();
+  }
+
+  function handleHistoryRowKeyDown(e: KeyboardEvent, index: number): void {
+    const items = explorer.historyItems();
+    const len = items.length;
+    if (len === 0) return;
+
+    const focusRow = (targetIdx: number) => {
+      setActiveHistoryIdx(targetIdx);
+      const buttons = historyListRef?.querySelectorAll<HTMLButtonElement>(
+        '.specimen-history-select',
+      );
+      const btn = buttons?.[targetIdx];
+      btn?.focus();
+      btn?.scrollIntoView({ block: 'nearest' });
+    };
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      focusRow(Math.min(len - 1, index + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusRow(Math.max(0, index - 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      focusRow(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      focusRow(len - 1);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      const target = items[index];
+      if (!target) return;
+      explorer.removeFromHistory(target.selection);
+      const nextLen = len - 1;
+      if (nextLen > 0) {
+        const nextIdx = Math.min(index, nextLen - 1);
+        queueMicrotask(() => focusRow(nextIdx));
+      }
+    }
+  }
 
   const specimenDisplayFont = createMemo(
     () => hoveredFont() ?? explorer.selectedFont(),
@@ -106,22 +177,28 @@ export function App() {
           }}
         />
         <div
+          ref={(el) => {
+            weightGroupRef = el;
+          }}
           class='weight-selector'
-          role='group'
+          role='radiogroup'
           aria-label='Map weight selector'
         >
           <For each={WEIGHT_STEPS}>
-            {(weight) => {
+            {(weight, index) => {
               const label =
                 WEIGHT_BUTTON_LABELS[weight] ?? String(weight / 100);
               const isSelected = () => explorer.activeMapWeight() === weight;
               return (
                 <button
                   type='button'
+                  role='radio'
                   class={`weight-btn${isSelected() ? ' is-selected' : ''}`}
                   style={{ 'font-weight': String(weight) }}
-                  aria-pressed={isSelected()}
+                  tabIndex={isSelected() ? 0 : -1}
+                  aria-checked={isSelected()}
                   title={`${WEIGHT_NAMES[weight] ?? weight} (${weight}) map`}
+                  onKeyDown={(e) => handleWeightKeyDown(e, index())}
                   onClick={() => explorer.setActiveMapWeight(weight)}
                 >
                   {label}
@@ -183,7 +260,14 @@ export function App() {
                 )}
               </Show>
             </div>
-            <div class='history-list'>
+            <div
+              ref={(el) => {
+                historyListRef = el;
+              }}
+              class='history-list'
+              role='list'
+              aria-label='Selected fonts history'
+            >
               <Show
                 when={explorer.historyItems().length > 0}
                 fallback={
@@ -191,13 +275,16 @@ export function App() {
                 }
               >
                 <For each={explorer.historyItems()}>
-                  {(item) => (
+                  {(item, index) => (
                     <FontSpecimen
                       font={item.font}
                       previewText={explorer.previewText()}
                       selected={selectedKey() === item.key}
                       variant='history'
                       metadata={{ showFamily: true, showWeightStyle: true }}
+                      rowTabIndex={index() === clampedHistoryIdx() ? 0 : -1}
+                      onRowFocus={() => setActiveHistoryIdx(index())}
+                      onRowKeyDown={(e) => handleHistoryRowKeyDown(e, index())}
                       onClick={() => explorer.selectFromHistory(item.selection)}
                       onRemove={() =>
                         explorer.removeFromHistory(item.selection)

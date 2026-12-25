@@ -20,6 +20,10 @@ export interface FontSpecimenProps {
   selected?: boolean;
   variant?: SpecimenVariant;
   metadata?: SpecimenMetadataOptions;
+  /** Roving tabindex for the primary row button in History list */
+  rowTabIndex?: number;
+  onRowFocus?: () => void;
+  onRowKeyDown?: (e: KeyboardEvent) => void;
   onClick?: (font: FontVariant) => void;
   onRemove?: (font: FontVariant) => void;
 }
@@ -130,6 +134,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               <button
                 type='button'
                 class='specimen-history-remove'
+                tabIndex={-1}
                 aria-label={`Remove ${props.font.family} (${model().effectiveWeightLabel}) from history`}
                 title='Remove from history'
                 onClick={() => onRemove()(props.font)}
@@ -152,6 +157,9 @@ export function FontSpecimen(props: FontSpecimenProps) {
           <button
             type='button'
             class='specimen-history-select'
+            tabIndex={props.rowTabIndex}
+            onFocus={() => props.onRowFocus?.()}
+            onKeyDown={(e) => props.onRowKeyDown?.(e)}
             onClick={() => props.onClick?.(props.font)}
             title={`${props.font.family} — ${model().effectiveWeightLabel}`}
           >
@@ -202,6 +210,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               href={fontSpecimenUrl()}
               target='_blank'
               rel='noopener noreferrer'
+              tabIndex={-1}
               aria-label={`Visit ${props.font.family} on Google Fonts`}
               title={`Visit ${props.font.family} on Google Fonts`}
             >
@@ -226,6 +235,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               href={fontDownloadUrl()}
               target='_blank'
               rel='noopener noreferrer'
+              tabIndex={-1}
               aria-label={`Download ${props.font.family} from Google Fonts`}
               title={`Download ${props.font.family}`}
             >

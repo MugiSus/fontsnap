@@ -275,12 +275,13 @@ body,
   position: relative;
   display: grid;
   align-items: baseline;
-  justify-items: center;
+  justify-items: start;
   max-width: 100%;
 }
 
 .specimen-compare-stack > .specimen-detail-preview {
   grid-area: 1 / 1;
+  text-align: left;
 }
 
 .specimen-compare-stack > .specimen-compare-hover {

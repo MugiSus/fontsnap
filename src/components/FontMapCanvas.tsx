@@ -54,6 +54,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   // Ephemeral pointer state (UI-only)
   const activePointers = new Map<number, { x: number; y: number }>();
   let pinchStartDist = 0;
+  let pinchStartZoom = 1.0;
+  let pinchAnchorWorldX = 0;
+  let pinchAnchorWorldY = 0;
+  let wasPinching = false;
   let isDragging = false;
   let didDrag = false;
   let dragStartX = 0;
@@ -443,23 +447,37 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     };
   }
 
+  function beginPinchAnchor(): void {
+    const metrics = getPinchMetrics();
+    if (!metrics || metrics.dist <= 0) {
+      pinchStartDist = 0;
+      return;
+    }
+    pinchStartDist = metrics.dist;
+    pinchStartZoom = zoom;
+    pinchAnchorWorldX = camX + metrics.midX / zoom;
+    pinchAnchorWorldY = camY + metrics.midY / zoom;
+  }
+
   function onPointerDown(e: PointerEvent): void {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (activePointers.size === 2) {
+    if (activePointers.size >= 2) {
       isDragging = false;
-      didDrag = true;
+      didDrag = false;
+      wasPinching = true;
+      clearWheelPanEndTimer();
       setIsPanning(false);
-      const metrics = getPinchMetrics();
-      pinchStartDist = metrics ? metrics.dist : 0;
+      beginPinchAnchor();
       return;
     }
 
     if (activePointers.size === 1) {
       isDragging = true;
       didDrag = false;
+      wasPinching = false;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
       dragCamStartX = camX;
@@ -475,9 +493,17 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (activePointers.size >= 2) {
       const metrics = getPinchMetrics();
       if (metrics && pinchStartDist > 0 && metrics.dist > 0) {
-        const factor = metrics.dist / pinchStartDist;
-        pinchStartDist = metrics.dist;
-        applyZoomAt(factor, metrics.midX, metrics.midY);
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, pinchStartZoom * (metrics.dist / pinchStartDist)),
+        );
+        zoom = nextZoom;
+        // Lock the initial world midpoint directly under the live finger midpoint
+        camX = pinchAnchorWorldX - metrics.midX / zoom;
+        camY = pinchAnchorWorldY - metrics.midY / zoom;
+        scheduleRender();
+      } else if (metrics && metrics.dist > 0) {
+        beginPinchAnchor();
       }
       return;
     }
@@ -510,10 +536,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   function onPointerUp(e: PointerEvent): void {
     activePointers.delete(e.pointerId);
 
+    if (activePointers.size >= 2) {
+      beginPinchAnchor();
+      return;
+    }
+
     if (activePointers.size === 1) {
       const remaining = Array.from(activePointers.values())[0];
       isDragging = true;
-      didDrag = true;
+      didDrag = false;
       dragStartX = remaining.x;
       dragStartY = remaining.y;
       dragCamStartX = camX;
@@ -523,10 +554,14 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
 
     pinchStartDist = 0;
-    if (!isDragging) return;
+    if (!isDragging) {
+      wasPinching = false;
+      return;
+    }
     isDragging = false;
     setIsPanning(false);
     if (didDrag) {
+      wasPinching = false;
       const centerIdx = getViewportCenterFontIndex();
       hoveredFontIndex = centerIdx;
       if (centerIdx >= 0) {
@@ -536,6 +571,11 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         }
       }
       scheduleRender();
+      return;
+    }
+
+    if (wasPinching) {
+      wasPinching = false;
       return;
     }
 
@@ -554,11 +594,25 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
 
   function onPointerCancel(e: PointerEvent): void {
     activePointers.delete(e.pointerId);
-    if (activePointers.size === 0) {
-      isDragging = false;
-      pinchStartDist = 0;
-      setIsPanning(false);
+    if (activePointers.size >= 2) {
+      beginPinchAnchor();
+      return;
     }
+    if (activePointers.size === 1) {
+      const remaining = Array.from(activePointers.values())[0];
+      isDragging = true;
+      didDrag = false;
+      dragStartX = remaining.x;
+      dragStartY = remaining.y;
+      dragCamStartX = camX;
+      dragCamStartY = camY;
+      pinchStartDist = 0;
+      return;
+    }
+    isDragging = false;
+    wasPinching = false;
+    pinchStartDist = 0;
+    setIsPanning(false);
   }
 
   function onPointerLeave(): void {
@@ -621,7 +675,16 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       initRenderer();
       scheduleRender();
     };
+    const preventSafariGesture = (e: Event) => {
+      e.preventDefault();
+    };
     canvasRef?.addEventListener('wheel', onWheel, { passive: false });
+    canvasRef?.addEventListener('gesturestart', preventSafariGesture, {
+      passive: false,
+    });
+    canvasRef?.addEventListener('gesturechange', preventSafariGesture, {
+      passive: false,
+    });
     canvasRef?.addEventListener('webglcontextlost', handleContextLost);
     canvasRef?.addEventListener('webglcontextrestored', handleContextRestored);
 
@@ -639,6 +702,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       ro.disconnect();
       unsubFonts();
       canvasRef?.removeEventListener('wheel', onWheel);
+      canvasRef?.removeEventListener('gesturestart', preventSafariGesture);
+      canvasRef?.removeEventListener('gesturechange', preventSafariGesture);
       canvasRef?.removeEventListener('webglcontextlost', handleContextLost);
       canvasRef?.removeEventListener(
         'webglcontextrestored',

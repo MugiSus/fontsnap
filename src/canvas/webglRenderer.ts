@@ -170,18 +170,18 @@ void main() {
     return;
   }
 
-  // Bold solid AHC cluster color square at top-left corner (scales up visually when zoomed out)
+  // Bold solid AHC cluster color square at top-left corner (behind glyph ink)
   float swatchLeft = (!isSelected && drawLeft) ? borderWidth : 0.0;
   float swatchTop = (!isSelected && drawTop) ? borderWidth : 0.0;
   float swatchSize = clamp(vCellPx * 0.25, 5.0, 24.0);
+  vec3 cellBg = bg;
   if (
     localPx.x >= swatchLeft &&
     localPx.x < swatchLeft + swatchSize &&
     localPx.y >= swatchTop &&
     localPx.y < swatchTop + swatchSize
   ) {
-    outColor = vec4(mix(bg, vClusterColor, contentOpacity), 1.0);
-    return;
+    cellBg = mix(bg, vClusterColor, contentOpacity);
   }
 
   float physCellPx = vCellPx * max(uDpr, 1.0);
@@ -205,7 +205,7 @@ void main() {
     );
   }
 
-  outColor = vec4(mix(bg, fg, alpha * contentOpacity), 1.0);
+  outColor = vec4(mix(cellBg, fg, alpha * contentOpacity), 1.0);
 }
 `;
 

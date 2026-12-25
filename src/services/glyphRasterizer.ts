@@ -2,6 +2,7 @@ import type { FontVariant } from '../types/font.ts';
 import {
   buildCanvasFontShorthand,
   computeCellGlyphSize,
+  drawCenteredCanvasText,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 
@@ -63,14 +64,13 @@ export async function rasterizeGlyphBitmaps(
       ctx.clearRect(0, 0, tile, tile);
       ctx.fillStyle = '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-
-      if (display.length > 2) {
-        ctx.fillText(display, cx, cy, maxWidth);
-      } else {
-        ctx.fillText(display, cx, cy);
-      }
+      drawCenteredCanvasText(
+        ctx,
+        display,
+        cx,
+        cy,
+        display.length > 2 ? maxWidth : undefined,
+      );
 
       const rgba = ctx.getImageData(0, 0, tile, tile).data;
       const offset = idx * pixelsPerTile;

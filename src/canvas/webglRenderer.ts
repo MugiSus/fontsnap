@@ -2,6 +2,7 @@ import type { FontVariant } from '../types/font.ts';
 import {
   buildCanvasFontShorthand,
   computeCellGlyphSize,
+  drawCenteredCanvasText,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 
@@ -674,16 +675,16 @@ export class WebGLFontMapRenderer {
     ctx.globalAlpha = ready ? 1.0 : 0.16;
     ctx.fillStyle = '#000000';
     ctx.font = buildCanvasFontShorthand(font, fontSize, effectiveWeight);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
 
     const cx = tilePx / 2;
     const cy = tilePx / 2;
-    if (displayText.length > 2) {
-      ctx.fillText(displayText, cx, cy, tilePx - Math.round(tilePx * 0.12));
-    } else {
-      ctx.fillText(displayText, cx, cy);
-    }
+    drawCenteredCanvasText(
+      ctx,
+      displayText,
+      cx,
+      cy,
+      displayText.length > 2 ? tilePx - Math.round(tilePx * 0.12) : undefined,
+    );
     ctx.globalAlpha = 1.0;
 
     const rgba = ctx.getImageData(0, 0, tilePx, tilePx).data;

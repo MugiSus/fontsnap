@@ -2,6 +2,7 @@ import type { FontVariant } from '../types/font.ts';
 import {
   buildCanvasFontShorthand,
   computeCellGlyphSize,
+  drawCenteredCanvasText,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 
@@ -112,7 +113,13 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       ctx.globalAlpha = ready ? baseAlpha : baseAlpha * 0.16;
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
-      ctx.fillText(display, x + cellPx / 2, y + cellPx / 2, cellPx - 10);
+      drawCenteredCanvasText(
+        ctx,
+        display,
+        x + cellPx / 2,
+        y + cellPx / 2,
+        cellPx - 10,
+      );
       ctx.restore();
     }
   }

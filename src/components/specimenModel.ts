@@ -61,6 +61,44 @@ export function computeCellGlyphSize(
   return Math.max(10, Math.floor(cellPx * factor));
 }
 
+/**
+ * Draws text centered horizontally and vertically using actual glyph ink bounds
+ * (`actualBoundingBoxAscent`/`Descent`) rather than `textBaseline = 'middle'`.
+ * This eliminates the 2-7px vertical jump that occurs in Chromium when a Google
+ * Font upgrades from a `&text=` subset (whose `unicode-range` omits U+0020) to
+ * the full font stylesheet.
+ */
+export function drawCenteredCanvasText(
+  ctx: CanvasRenderingContext2D,
+  displayText: string,
+  cx: number,
+  cy: number,
+  maxWidth?: number,
+): void {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const metrics = ctx.measureText(displayText);
+  const ascent = metrics.actualBoundingBoxAscent;
+  const descent = metrics.actualBoundingBoxDescent;
+
+  let drawY = cy;
+  if (
+    Number.isFinite(ascent) &&
+    Number.isFinite(descent) &&
+    ascent + descent > 0
+  ) {
+    drawY = cy + (ascent - descent) / 2;
+  } else {
+    ctx.textBaseline = 'middle';
+  }
+
+  if (maxWidth !== undefined) {
+    ctx.fillText(displayText, cx, drawY, maxWidth);
+  } else {
+    ctx.fillText(displayText, cx, drawY);
+  }
+}
+
 export function createSpecimenModel(
   font: FontVariant,
   previewText: string,

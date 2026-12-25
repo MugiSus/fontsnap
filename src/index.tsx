@@ -1,4 +1,5 @@
 import { render } from 'solid-js/web';
+import '@fontsource-variable/arimo';
 import '@fontsource-variable/inter';
 import './styles/global.css';
 import { App } from './App.tsx';

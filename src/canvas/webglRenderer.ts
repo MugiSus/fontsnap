@@ -36,6 +36,7 @@ uniform float uDpr;
 uniform vec2 uCam;
 uniform float uZoom;
 uniform float uCellSize;
+uniform float uShadowPass;
 
 out vec2 vUv;
 out float vFontIndex;
@@ -47,7 +48,10 @@ out float vCellPx;
 
 void main() {
   float cellPx = uCellSize * uZoom;
-  vec2 rawOrigin = (aGridPos * uCellSize - uCam) * uZoom;
+  float shadowOffset = (uShadowPass > 0.5)
+    ? (cellPx >= 16.0 ? 4.0 : max(1.0, floor(cellPx * 0.25)))
+    : 0.0;
+  vec2 rawOrigin = (aGridPos * uCellSize - uCam) * uZoom + vec2(shadowOffset);
 
   // Frustum culling in vertex shader
   if (
@@ -95,6 +99,7 @@ uniform float uDpr;
 uniform float uSelectedIndex;
 uniform float uSelectedClusterId;
 uniform float uHoveredIndex;
+uniform float uShadowPass;
 uniform float uAtlasTilesPerSide;
 uniform float uTilesPerLayer;
 uniform float uBaseTilePx;
@@ -142,6 +147,11 @@ float sampleFromAtlas(
 }
 
 void main() {
+  if (uShadowPass > 0.5) {
+    outColor = vec4(vec3(0.847), 1.0);
+    return;
+  }
+
   bool isSelected = abs(vFontIndex - uSelectedIndex) < 0.5;
   bool isHovered = !isSelected && abs(vFontIndex - uHoveredIndex) < 0.5;
   bool isDimmed =
@@ -152,6 +162,7 @@ void main() {
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
+  vec3 borderColor = vec3(0.847);
 
   // Crisp 1px borders: right & bottom on every cell, plus left/top wherever there is no adjacent cell
   vec2 localPx = vUv * vCellPx;
@@ -167,7 +178,7 @@ void main() {
     (drawTop && localPx.y < borderWidth);
 
   if (!isSelected && onBorder) {
-    outColor = vec4(vec3(0.847), 1.0);
+    outColor = vec4(borderColor, 1.0);
     return;
   }
 
@@ -309,6 +320,7 @@ export class WebGLFontMapRenderer {
   private readonly uSelectedIndex: WebGLUniformLocation | null;
   private readonly uSelectedClusterId: WebGLUniformLocation | null;
   private readonly uHoveredIndex: WebGLUniformLocation | null;
+  private readonly uShadowPass: WebGLUniformLocation | null;
   private readonly uAtlasTilesPerSide: WebGLUniformLocation | null;
   private readonly uTilesPerLayer: WebGLUniformLocation | null;
   private readonly uBaseTilePx: WebGLUniformLocation | null;
@@ -363,6 +375,7 @@ export class WebGLFontMapRenderer {
       'uSelectedClusterId',
     );
     this.uHoveredIndex = gl.getUniformLocation(this.program, 'uHoveredIndex');
+    this.uShadowPass = gl.getUniformLocation(this.program, 'uShadowPass');
     this.uAtlasTilesPerSide = gl.getUniformLocation(
       this.program,
       'uAtlasTilesPerSide',
@@ -746,6 +759,12 @@ export class WebGLFontMapRenderer {
     gl.uniform1f(this.uBaseTilePx, BASE_TILE_PX);
     gl.uniform1f(this.uHiResTilePx, HIRES_TILE_PX);
 
+    // Pass 1: solid +4px bottom-right hard shadow in border color (#D8D8D8)
+    gl.uniform1f(this.uShadowPass, 1.0);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.fontCount);
+
+    // Pass 2: zero-gap cells on top (naturally occludes all interior shadow overlaps)
+    gl.uniform1f(this.uShadowPass, 0.0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.fontCount);
 
     gl.bindVertexArray(null);

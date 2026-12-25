@@ -17,8 +17,8 @@ body,
   background: #ffffff;
   color: #000000;
   font-family:
-    ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial,
-    sans-serif;
+    'Arimo Variable', ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    'Helvetica Neue', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 

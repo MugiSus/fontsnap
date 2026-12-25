@@ -69,10 +69,25 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
 
   const display = resolveDisplayText(previewText);
   const fontSize = computeCellGlyphSize(cellPx, display);
+  const shadowOffset =
+    cellPx >= 16 ? 4 : Math.max(1, Math.floor(cellPx * 0.25));
+
+  // Pass 1: solid +4px bottom-right hard shadow behind occupied cells
+  ctx.fillStyle = '#D8D8D8';
+  for (let r = minRow; r <= maxRow; r++) {
+    const y = (r * cellSize - camY) * zoom + shadowOffset;
+    const rowOff = r * gridCols;
+    for (let c = minCol; c <= maxCol; c++) {
+      if (gridIndex[rowOff + c] < 0) continue;
+      const x = (c * cellSize - camX) * zoom + shadowOffset;
+      ctx.fillRect(x, y, cellPx, cellPx);
+    }
+  }
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
+  // Pass 2: zero-gap cells on top
   for (let r = minRow; r <= maxRow; r++) {
     const y = (r * cellSize - camY) * zoom;
     const rowOff = r * gridCols;
@@ -86,13 +101,12 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       const isSelected = idx === selectedIndex;
       const isHovered = !isSelected && idx === hoveredIndex;
 
-      if (isSelected) {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(x, y, cellPx, cellPx);
-      } else if (isHovered) {
-        ctx.fillStyle = '#F2F2F2';
-        ctx.fillRect(x, y, cellPx, cellPx);
-      }
+      ctx.fillStyle = isSelected
+        ? '#000000'
+        : isHovered
+          ? '#F2F2F2'
+          : '#FFFFFF';
+      ctx.fillRect(x, y, cellPx, cellPx);
 
       const isDimmed =
         !isSelected &&

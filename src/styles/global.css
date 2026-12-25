@@ -70,7 +70,7 @@ body,
 .weight-selector {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   padding: 0 16px;
   flex-shrink: 0;
 }
@@ -82,8 +82,8 @@ body,
   background: #ffffff;
   color: #000000;
   font-family:
-    'Inter', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Helvetica Neue',
-    Arial, sans-serif;
+    'FontSnapWeightUI', ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   display: flex;
@@ -342,10 +342,17 @@ body,
   background: rgba(128, 128, 128, 0.18);
 }
 
-.specimen-history-download {
+.specimen-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+  flex-shrink: 0;
+}
+
+.specimen-history-action-link {
   width: 24px;
   height: 24px;
-  margin-right: -6px;
   flex-shrink: 0;
   border: none;
   background: transparent;
@@ -359,7 +366,7 @@ body,
   padding: 0;
 }
 
-.specimen-history-download:hover {
+.specimen-history-action-link:hover {
   opacity: 1;
   background: rgba(128, 128, 128, 0.18);
 }
@@ -600,10 +607,13 @@ body,
     margin-left: -4px;
   }
 
-  .specimen-history-download {
+  .specimen-history-actions {
+    margin-right: -4px;
+  }
+
+  .specimen-history-action-link {
     width: 22px;
     height: 22px;
-    margin-right: -4px;
   }
 
   .specimen-history-select {

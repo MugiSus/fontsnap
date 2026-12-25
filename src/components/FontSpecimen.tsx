@@ -74,9 +74,16 @@ export function FontSpecimen(props: FontSpecimenProps) {
     () => model().displayText !== DEFAULT_SPECIMEN_TEXT,
   );
 
+  const encodedFamily = createMemo(() =>
+    encodeURIComponent(props.font.family).replace(/%20/g, '+'),
+  );
+
   const fontDownloadUrl = createMemo(
-    () =>
-      `https://fonts.google.com/download?family=${encodeURIComponent(props.font.family).replace(/%20/g, '+')}`,
+    () => `https://fonts.google.com/download?family=${encodedFamily()}`,
+  );
+
+  const fontSpecimenUrl = createMemo(
+    () => `https://fonts.google.com/specimen/${encodedFamily()}`,
   );
 
   return (
@@ -156,30 +163,55 @@ export function FontSpecimen(props: FontSpecimenProps) {
               </span>
             </Show>
           </button>
-          <a
-            class='specimen-history-download'
-            href={fontDownloadUrl()}
-            target='_blank'
-            rel='noopener noreferrer'
-            aria-label={`Download ${props.font.family} from Google Fonts`}
-            title={`Download ${props.font.family}`}
-          >
-            <svg
-              width='13'
-              height='13'
-              viewBox='0 0 16 16'
-              fill='none'
-              stroke='currentColor'
-              stroke-width='1.6'
-              stroke-linecap='square'
-              stroke-linejoin='miter'
-              aria-hidden='true'
+          <div class='specimen-history-actions'>
+            <a
+              class='specimen-history-action-link'
+              href={fontSpecimenUrl()}
+              target='_blank'
+              rel='noopener noreferrer'
+              aria-label={`Visit ${props.font.family} on Google Fonts`}
+              title={`Visit ${props.font.family} on Google Fonts`}
             >
-              <path d='M8 2v8.5' />
-              <path d='M4.25 7.25 8 11l3.75-3.75' />
-              <path d='M2.5 13.5h11' />
-            </svg>
-          </a>
+              <svg
+                width='13'
+                height='13'
+                viewBox='0 0 16 16'
+                fill='none'
+                stroke='currentColor'
+                stroke-width='1.6'
+                stroke-linecap='square'
+                stroke-linejoin='miter'
+                aria-hidden='true'
+              >
+                <path d='M6 3.5h6.5V10' />
+                <path d='M12.5 3.5 4.5 11.5' />
+              </svg>
+            </a>
+            <a
+              class='specimen-history-action-link'
+              href={fontDownloadUrl()}
+              target='_blank'
+              rel='noopener noreferrer'
+              aria-label={`Download ${props.font.family} from Google Fonts`}
+              title={`Download ${props.font.family}`}
+            >
+              <svg
+                width='13'
+                height='13'
+                viewBox='0 0 16 16'
+                fill='none'
+                stroke='currentColor'
+                stroke-width='1.6'
+                stroke-linecap='square'
+                stroke-linejoin='miter'
+                aria-hidden='true'
+              >
+                <path d='M8 2v8.5' />
+                <path d='M4.25 7.25 8 11l3.75-3.75' />
+                <path d='M2.5 13.5h11' />
+              </svg>
+            </a>
+          </div>
         </div>
       </Match>
 

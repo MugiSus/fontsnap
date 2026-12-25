@@ -552,6 +552,7 @@ export class WebGLFontMapRenderer {
     fonts: readonly FontVariant[],
     visibleIndices: readonly number[],
     physCellPx: number,
+    isFontReady: (font: FontVariant, displayText: string) => boolean,
   ): boolean {
     if (!this.baseAtlasTex || visibleIndices.length === 0) return false;
 
@@ -601,6 +602,7 @@ export class WebGLFontMapRenderer {
         idx,
         displayText,
         baseFontSize,
+        isFontReady(font, displayText),
       );
       this.baseDirty[idx] = 0;
       uploaded++;
@@ -642,6 +644,7 @@ export class WebGLFontMapRenderer {
           slot,
           displayText,
           hiFontSize,
+          isFontReady(font, displayText),
         );
         this.hiResDirty[idx] = 0;
         uploaded++;
@@ -665,8 +668,10 @@ export class WebGLFontMapRenderer {
     slotIndex: number,
     displayText: string,
     fontSize: number,
+    ready: boolean,
   ): void {
     ctx.clearRect(0, 0, tilePx, tilePx);
+    ctx.globalAlpha = ready ? 1.0 : 0.16;
     ctx.fillStyle = '#000000';
     ctx.font = buildCanvasFontShorthand(font, fontSize, effectiveWeight);
     ctx.textAlign = 'center';
@@ -679,6 +684,7 @@ export class WebGLFontMapRenderer {
     } else {
       ctx.fillText(displayText, cx, cy);
     }
+    ctx.globalAlpha = 1.0;
 
     const rgba = ctx.getImageData(0, 0, tilePx, tilePx).data;
     for (let p = 0; p < alphaBuf.length; p++) {

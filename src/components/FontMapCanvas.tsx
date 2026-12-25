@@ -261,12 +261,16 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         ? (fontIdToIndex.get(sel.fontId) ?? -1)
         : -1;
 
+    const isFontReady = (font: FontVariant, displayText: string) =>
+      fontLoader.isReady(font, displayText, font.weight);
+
     if (webglRenderer) {
       const physCellPx = BASE_CELL_SIZE * zoom * dpr;
       const hasMoreDirty = webglRenderer.uploadVisibleDirtyGlyphs(
         props.fonts,
         visibleIndices,
         physCellPx,
+        isFontReady,
       );
 
       webglRenderer.render({
@@ -303,6 +307,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         selectedIndex,
         selectedClusterId: props.selectedClusterId,
         hoveredIndex: hoveredFontIndex,
+        isFontReady,
       });
     }
 

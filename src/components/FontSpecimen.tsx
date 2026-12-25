@@ -97,9 +97,10 @@ export function FontSpecimen(props: FontSpecimenProps) {
       : model().displayText;
     const len = activeText.length;
     if (len <= 2) return 'clamp(64px, 13vh, 132px)';
-    if (len <= 6) return 'clamp(36px, 7.5vh, 72px)';
-    if (len <= 14) return 'clamp(24px, 4.5vh, 44px)';
-    return 'clamp(18px, 3.2vh, 30px)';
+    if (len <= 5) return 'clamp(52px, 11vh, 108px)';
+    if (len <= 10) return 'clamp(32px, 6.5vh, 64px)';
+    if (len <= 18) return 'clamp(22px, 4vh, 38px)';
+    return 'clamp(16px, 3vh, 26px)';
   });
 
   const hasCustomPreview = createMemo(

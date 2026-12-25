@@ -119,17 +119,23 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       ctx.globalAlpha = baseAlpha;
 
       if (font.clusterCssColor && cellPx >= 4) {
-        const swatch = Math.max(2, Math.min(32, cellPx * 0.5));
+        const t = Math.max(0, Math.min(1, (cellPx - 12) / 32));
+        const smooth = t * t * (3 - 2 * t);
+        const ratio = 0.5 - 0.25 * smooth;
+        const swatch = Math.max(2, Math.min(32, cellPx * ratio));
         ctx.fillStyle = font.clusterCssColor;
         ctx.fillRect(x, y, swatch, swatch);
-        const abbrev = getClusterAbbrev(font.clusterLabel);
-        if (abbrev) {
-          ctx.save();
-          ctx.globalAlpha = 1.0;
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 ${Math.round(swatch * 0.58)}px 'Libertinus Sans', Georgia, ui-serif, serif`;
-          drawCenteredCanvasText(ctx, abbrev, x + swatch / 2, y + swatch / 2);
-          ctx.restore();
+        if (swatch >= 16) {
+          const abbrev = getClusterAbbrev(font.clusterLabel);
+          if (abbrev) {
+            ctx.save();
+            ctx.globalAlpha = 1.0;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = `700 ${Math.round(swatch * 0.58)}px 'Libertinus Sans', Georgia, ui-serif, serif`;
+            ctx.letterSpacing = '-0.06em';
+            drawCenteredCanvasText(ctx, abbrev, x + swatch / 2, y + swatch / 2);
+            ctx.restore();
+          }
         }
       }
 

@@ -208,11 +208,12 @@ void main() {
   }
 
   // Bold solid AHC cluster color square at top-left corner with white Libertinus Sans 2-letter badge.
-  // Occupies 50% of cell width when zoomed out (< 64px) so cluster colors pop, capped at 32px when zoomed in.
+  // Stays a modest 25% across normal zoom (44px..128px, capped at 32px), and only rises to 50% on deep zoom-out (< 44px).
   float swatchLeft = (!isSelected && drawLeft) ? borderWidth : 0.0;
   float swatchTop = (!isSelected && drawTop) ? borderWidth : 0.0;
+  float swatchRatio = mix(0.50, 0.25, smoothstep(12.0, 44.0, vCellPx));
   float swatchSize = (vCellPx >= 4.0)
-    ? clamp(vCellPx * 0.5, 2.0, 32.0)
+    ? clamp(vCellPx * swatchRatio, 2.0, 32.0)
     : 0.0;
   vec3 cellBg = bg;
   if (
@@ -223,7 +224,7 @@ void main() {
     localPx.y < swatchTop + swatchSize
   ) {
     vec3 swatchColor = mix(bg, vClusterColor, contentOpacity);
-    if (vClusterId >= 0.0 && vClusterId < 128.0) {
+    if (swatchSize >= 16.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
       vec2 badgeUv = (localPx - vec2(swatchLeft, swatchTop)) / swatchSize;
       float cid = floor(vClusterId + 0.5);
       float bRow = floor(cid / 16.0);
@@ -605,12 +606,14 @@ export class WebGLFontMapRenderer {
       if (abbrev) {
         ctx.fillStyle = '#000000';
         ctx.font = "700 38px 'Libertinus Sans', Georgia, ui-serif, serif";
+        ctx.letterSpacing = '-0.06em';
         drawCenteredCanvasText(
           ctx,
           abbrev,
           BADGE_TILE_PX / 2,
           BADGE_TILE_PX / 2,
         );
+        ctx.letterSpacing = '0px';
       }
 
       const rgba = ctx.getImageData(0, 0, BADGE_TILE_PX, BADGE_TILE_PX).data;

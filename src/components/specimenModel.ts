@@ -114,6 +114,17 @@ export function drawCenteredCanvasText(
   const ascent = metrics.actualBoundingBoxAscent;
   const descent = metrics.actualBoundingBoxDescent;
 
+  let drawX = cx;
+  if (
+    maxWidth === undefined &&
+    Number.isFinite(metrics.actualBoundingBoxLeft) &&
+    Number.isFinite(metrics.actualBoundingBoxRight) &&
+    metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight > 0
+  ) {
+    drawX =
+      cx + (metrics.actualBoundingBoxLeft - metrics.actualBoundingBoxRight) / 2;
+  }
+
   let drawY = cy;
   if (
     Number.isFinite(ascent) &&
@@ -126,9 +137,9 @@ export function drawCenteredCanvasText(
   }
 
   if (maxWidth !== undefined) {
-    ctx.fillText(displayText, cx, drawY, maxWidth);
+    ctx.fillText(displayText, drawX, drawY, maxWidth);
   } else {
-    ctx.fillText(displayText, cx, drawY);
+    ctx.fillText(displayText, drawX, drawY);
   }
 }
 

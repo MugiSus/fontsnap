@@ -32,6 +32,7 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4.0;
 const DRAG_THRESHOLD_PX = 4;
 const WHEEL_PAN_END_MS = 160;
+const WHEEL_ZOOM_END_MS = 180;
 
 export function FontMapCanvas(props: FontMapCanvasProps) {
   let containerRef: HTMLDivElement | undefined = undefined;
@@ -66,7 +67,19 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let dragCamStartY = 0;
   let hoveredFontIndex = -1;
   let wheelPanEndTimer: ReturnType<typeof setTimeout> | null = null;
-  const [isPanning, setIsPanning] = createSignal(false);
+  let wheelZoomEndTimer: ReturnType<typeof setTimeout> | null = null;
+  let isDragPanning = false;
+  let isPinching = false;
+  const [showCrosshair, setShowCrosshair] = createSignal(false);
+
+  function syncCrosshair(): void {
+    setShowCrosshair(
+      isDragPanning ||
+        isPinching ||
+        wheelPanEndTimer !== null ||
+        wheelZoomEndTimer !== null,
+    );
+  }
 
   // Reusable per-frame buffers
   const visibleEntries: { idx: number; order: number }[] = [];
@@ -106,7 +119,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (wheelPanEndTimer !== null) {
       clearTimeout(wheelPanEndTimer);
       wheelPanEndTimer = null;
-      setIsPanning(false);
+      syncCrosshair();
+    }
+  }
+
+  function clearWheelZoomEndTimer(): void {
+    if (wheelZoomEndTimer !== null) {
+      clearTimeout(wheelZoomEndTimer);
+      wheelZoomEndTimer = null;
+      syncCrosshair();
     }
   }
 
@@ -467,9 +488,12 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (activePointers.size >= 2) {
       isDragging = false;
       didDrag = false;
+      isDragPanning = false;
+      isPinching = true;
       wasPinching = true;
       clearWheelPanEndTimer();
-      setIsPanning(false);
+      clearWheelZoomEndTimer();
+      syncCrosshair();
       beginPinchAnchor();
       return;
     }
@@ -513,8 +537,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       const dy = e.clientY - dragStartY;
       if (!didDrag && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         didDrag = true;
+        isDragPanning = true;
         clearWheelPanEndTimer();
-        setIsPanning(true);
+        clearWheelZoomEndTimer();
+        syncCrosshair();
       }
       if (didDrag) {
         camX = dragCamStartX - dx / zoom;
@@ -537,29 +563,37 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     activePointers.delete(e.pointerId);
 
     if (activePointers.size >= 2) {
+      isPinching = true;
+      syncCrosshair();
       beginPinchAnchor();
       return;
     }
 
+    isPinching = false;
     if (activePointers.size === 1) {
       const remaining = Array.from(activePointers.values())[0];
       isDragging = true;
       didDrag = false;
+      isDragPanning = false;
       dragStartX = remaining.x;
       dragStartY = remaining.y;
       dragCamStartX = camX;
       dragCamStartY = camY;
       pinchStartDist = 0;
+      syncCrosshair();
       return;
     }
 
     pinchStartDist = 0;
     if (!isDragging) {
+      isDragPanning = false;
       wasPinching = false;
+      syncCrosshair();
       return;
     }
     isDragging = false;
-    setIsPanning(false);
+    isDragPanning = false;
+    syncCrosshair();
     if (didDrag) {
       wasPinching = false;
       const centerIdx = getViewportCenterFontIndex();
@@ -595,24 +629,30 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   function onPointerCancel(e: PointerEvent): void {
     activePointers.delete(e.pointerId);
     if (activePointers.size >= 2) {
+      isPinching = true;
+      syncCrosshair();
       beginPinchAnchor();
       return;
     }
+    isPinching = false;
     if (activePointers.size === 1) {
       const remaining = Array.from(activePointers.values())[0];
       isDragging = true;
       didDrag = false;
+      isDragPanning = false;
       dragStartX = remaining.x;
       dragStartY = remaining.y;
       dragCamStartX = camX;
       dragCamStartY = camY;
       pinchStartDist = 0;
+      syncCrosshair();
       return;
     }
     isDragging = false;
+    isDragPanning = false;
     wasPinching = false;
     pinchStartDist = 0;
-    setIsPanning(false);
+    syncCrosshair();
   }
 
   function onPointerLeave(): void {
@@ -636,10 +676,9 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       if (wheelPanEndTimer !== null) {
         clearTimeout(wheelPanEndTimer);
       }
-      setIsPanning(true);
       wheelPanEndTimer = setTimeout(() => {
         wheelPanEndTimer = null;
-        setIsPanning(false);
+        syncCrosshair();
         const centerIdx = getViewportCenterFontIndex();
         hoveredFontIndex = centerIdx;
         if (centerIdx >= 0) {
@@ -650,11 +689,20 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         }
         scheduleRender();
       }, WHEEL_PAN_END_MS);
+      syncCrosshair();
       scheduleRender();
       return;
     }
 
     clearWheelPanEndTimer();
+    if (wheelZoomEndTimer !== null) {
+      clearTimeout(wheelZoomEndTimer);
+    }
+    wheelZoomEndTimer = setTimeout(() => {
+      wheelZoomEndTimer = null;
+      syncCrosshair();
+    }, WHEEL_ZOOM_END_MS);
+    syncCrosshair();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     applyZoomAt(action.factor, mx, my);
@@ -699,6 +747,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
 
     onCleanup(() => {
       clearWheelPanEndTimer();
+      clearWheelZoomEndTimer();
       ro.disconnect();
       unsubFonts();
       canvasRef?.removeEventListener('wheel', onWheel);
@@ -733,7 +782,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         onPointerCancel={onPointerCancel}
         onPointerLeave={onPointerLeave}
       />
-      <Show when={isPanning()}>
+      <Show when={showCrosshair()}>
         <div class='map-pan-crosshair' aria-hidden='true' />
       </Show>
     </div>

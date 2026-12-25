@@ -296,9 +296,12 @@ class GoogleFontLoader {
       params.push(`family=${encodedFamily}:ital,wght@${sorted.join(';')}`);
     }
 
+    // Always include U+0020 (space) in `&text=` subsets so Chromium/Blink resolves
+    // primary font line-box metrics from the subset font instead of falling back to
+    // system `sans-serif` metrics (which caused a vertical shift when upgrading to full).
     const textParam =
       subsetChars && subsetChars.length > 0
-        ? `&text=${encodeURIComponent(subsetChars)}`
+        ? `&text=${encodeURIComponent(` ${subsetChars}`)}`
         : '';
     const href = `https://fonts.googleapis.com/css2?${params.join('&')}${textParam}&display=swap`;
 

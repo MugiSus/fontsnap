@@ -76,7 +76,15 @@ export function App() {
           value={explorer.previewText()}
           placeholder='Type preview text...'
           aria-label='Preview text'
-          onInput={(e) => explorer.setPreviewText(e.currentTarget.value)}
+          onInput={(e) => {
+            e.currentTarget.scrollTop = 0;
+            explorer.setPreviewText(e.currentTarget.value);
+          }}
+          onScroll={(e) => {
+            if (e.currentTarget.scrollTop !== 0) {
+              e.currentTarget.scrollTop = 0;
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.preventDefault();
           }}

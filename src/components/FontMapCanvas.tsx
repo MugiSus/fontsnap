@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import type {
   FontSelectionKey,
   FontVariant,
@@ -62,6 +62,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let dragCamStartY = 0;
   let hoveredFontIndex = -1;
   let wheelPanEndTimer: ReturnType<typeof setTimeout> | null = null;
+  const [isPanning, setIsPanning] = createSignal(false);
 
   // Reusable per-frame buffers
   const visibleEntries: { idx: number; order: number }[] = [];
@@ -101,6 +102,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (wheelPanEndTimer !== null) {
       clearTimeout(wheelPanEndTimer);
       wheelPanEndTimer = null;
+      setIsPanning(false);
     }
   }
 
@@ -449,6 +451,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (activePointers.size === 2) {
       isDragging = false;
       didDrag = true;
+      setIsPanning(false);
       const metrics = getPinchMetrics();
       pinchStartDist = metrics ? metrics.dist : 0;
       return;
@@ -485,6 +488,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       if (!didDrag && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         didDrag = true;
         clearWheelPanEndTimer();
+        setIsPanning(true);
       }
       if (didDrag) {
         camX = dragCamStartX - dx / zoom;
@@ -521,6 +525,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     pinchStartDist = 0;
     if (!isDragging) return;
     isDragging = false;
+    setIsPanning(false);
     if (didDrag) {
       const centerIdx = getViewportCenterFontIndex();
       hoveredFontIndex = centerIdx;
@@ -552,6 +557,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (activePointers.size === 0) {
       isDragging = false;
       pinchStartDist = 0;
+      setIsPanning(false);
     }
   }
 
@@ -573,9 +579,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       camX += action.dx / zoom;
       camY += action.dy / zoom;
       hoveredFontIndex = getViewportCenterFontIndex();
-      clearWheelPanEndTimer();
+      if (wheelPanEndTimer !== null) {
+        clearTimeout(wheelPanEndTimer);
+      }
+      setIsPanning(true);
       wheelPanEndTimer = setTimeout(() => {
         wheelPanEndTimer = null;
+        setIsPanning(false);
         const centerIdx = getViewportCenterFontIndex();
         hoveredFontIndex = centerIdx;
         if (centerIdx >= 0) {
@@ -658,6 +668,9 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         onPointerCancel={onPointerCancel}
         onPointerLeave={onPointerLeave}
       />
+      <Show when={isPanning()}>
+        <div class='map-pan-crosshair' aria-hidden='true' />
+      </Show>
     </div>
   );
 }

@@ -147,7 +147,7 @@ void main() {
     !isSelected &&
     uSelectedClusterId >= 0.0 &&
     abs(vClusterId - uSelectedClusterId) >= 0.5;
-  float contentOpacity = isDimmed ? 0.2 : 1.0;
+  float contentOpacity = isDimmed ? 0.1 : 1.0;
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);

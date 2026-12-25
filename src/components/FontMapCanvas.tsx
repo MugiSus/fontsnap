@@ -364,9 +364,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     scheduleRender();
   });
 
-  // Sync previewText
+  // Sync previewText (read reactive prop before optional-chaining webglRenderer)
   createEffect(() => {
-    webglRenderer?.setPreviewText(props.previewText);
+    const text = props.previewText;
+    webglRenderer?.setPreviewText(text);
     scheduleRender();
   });
 

@@ -97,7 +97,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
         font.clusterId !== selectedClusterId;
 
       ctx.save();
-      if (isDimmed) ctx.globalAlpha = 0.2;
+      if (isDimmed) ctx.globalAlpha = 0.1;
 
       if (font.clusterCssColor) {
         const swatch = Math.max(5, Math.min(24, cellPx * 0.25));

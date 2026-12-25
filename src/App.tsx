@@ -56,6 +56,13 @@ export function App() {
     return sel ? getSelectionKeyId(sel) : null;
   });
 
+  const activeSelectedClusterId = createMemo(() => {
+    const cid = explorer.selectedFont()?.clusterId;
+    const map = explorer.activeMap();
+    if (cid === undefined || !map) return -1;
+    return map.fonts.some((f) => f.clusterId === cid) ? cid : -1;
+  });
+
   onMount(() => {
     void explorer.initialize();
   });
@@ -206,7 +213,7 @@ export function App() {
                   mapWeight={map().weight}
                   previewText={explorer.previewText()}
                   selectedSelection={explorer.selectedSelection()}
-                  selectedClusterId={explorer.selectedFont()?.clusterId ?? -1}
+                  selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
                   onSelectFont={explorer.selectFromMap}
                   onClearSelection={explorer.clearSelection}

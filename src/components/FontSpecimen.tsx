@@ -74,6 +74,11 @@ export function FontSpecimen(props: FontSpecimenProps) {
     () => model().displayText !== DEFAULT_SPECIMEN_TEXT,
   );
 
+  const fontDownloadUrl = createMemo(
+    () =>
+      `https://fonts.google.com/download?family=${encodeURIComponent(props.font.family).replace(/%20/g, '+')}`,
+  );
+
   return (
     <Switch>
       <Match when={variant() === 'history'}>
@@ -151,6 +156,30 @@ export function FontSpecimen(props: FontSpecimenProps) {
               </span>
             </Show>
           </button>
+          <a
+            class='specimen-history-download'
+            href={fontDownloadUrl()}
+            target='_blank'
+            rel='noopener noreferrer'
+            aria-label={`Download ${props.font.family} from Google Fonts`}
+            title={`Download ${props.font.family}`}
+          >
+            <svg
+              width='13'
+              height='13'
+              viewBox='0 0 16 16'
+              fill='none'
+              stroke='currentColor'
+              stroke-width='1.6'
+              stroke-linecap='square'
+              stroke-linejoin='miter'
+              aria-hidden='true'
+            >
+              <path d='M8 2v8.5' />
+              <path d='M4.25 7.25 8 11l3.75-3.75' />
+              <path d='M2.5 13.5h11' />
+            </svg>
+          </a>
         </div>
       </Match>
 

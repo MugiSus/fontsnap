@@ -26,6 +26,7 @@ export interface Fallback2DRenderParams {
   hoveredIndex: number;
   keyboardFocus: boolean;
   isFontReady: (font: FontVariant, displayText: string) => boolean;
+  isFontFallback: (font: FontVariant, displayText: string) => boolean;
 }
 
 /**
@@ -51,6 +52,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
     hoveredIndex,
     keyboardFocus,
     isFontReady,
+    isFontFallback,
   } = params;
 
   ctx.save();
@@ -109,13 +111,18 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
           : '#FFFFFF';
       ctx.fillRect(x, y, cellPx, cellPx);
 
+      const cellText = resolveDisplayText(previewText, font);
+      const ready = isFontReady(font, cellText);
+      const fallback = ready && isFontFallback(font, cellText);
       const isDimmed =
         !isSelected &&
         selectedClusterId >= 0 &&
         font.clusterId !== selectedClusterId;
 
       ctx.save();
-      const baseAlpha = isDimmed ? 0.1 : 1.0;
+      const clusterAlpha = isDimmed ? 0.1 : 1.0;
+      const fallbackAlpha = fallback ? (isSelected ? 0.5 : 0.16) : 1.0;
+      const baseAlpha = Math.min(clusterAlpha, fallbackAlpha);
       ctx.globalAlpha = baseAlpha;
 
       if (font.clusterCssColor && cellPx >= 4) {
@@ -139,9 +146,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
         }
       }
 
-      const cellText = resolveDisplayText(previewText, font);
       const fontSize = computeCellGlyphSize(cellPx, cellText);
-      const ready = isFontReady(font, cellText);
       ctx.globalAlpha = ready ? baseAlpha : baseAlpha * 0.16;
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);

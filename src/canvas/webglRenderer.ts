@@ -37,8 +37,8 @@ layout(location = 1) in vec2 aGridPos;
 layout(location = 2) in vec3 aFontMeta;
 // Per-instance static: AHC JzCzhz cluster color (sRGB [0..1])
 layout(location = 3) in vec3 aClusterColor;
-// Per-instance dynamic: hi-res 256px slot index (-1.0 -> use full-resident 128px base atlas)
-layout(location = 4) in float aHiResSlot;
+// Per-instance dynamic: (hiResSlot, isFallback)
+layout(location = 4) in vec2 aDynamicMeta;
 
 uniform vec2 uResolution;
 uniform float uDpr;
@@ -53,6 +53,7 @@ out float vBorderFlags;
 out float vClusterId;
 out vec3 vClusterColor;
 out float vHiResSlot;
+out float vIsFallback;
 out float vCellPx;
 
 void main() {
@@ -76,6 +77,7 @@ void main() {
     vClusterId = -1.0;
     vClusterColor = vec3(0.0);
     vHiResSlot = -1.0;
+    vIsFallback = 0.0;
     vCellPx = 0.0;
     return;
   }
@@ -93,7 +95,8 @@ void main() {
   vBorderFlags = aFontMeta.y;
   vClusterId = aFontMeta.z;
   vClusterColor = aClusterColor;
-  vHiResSlot = aHiResSlot;
+  vHiResSlot = aDynamicMeta.x;
+  vIsFallback = aDynamicMeta.y;
   vCellPx = p1.x - p0.x;
 }
 `;
@@ -122,6 +125,7 @@ in float vBorderFlags;
 in float vClusterId;
 in vec3 vClusterColor;
 in float vHiResSlot;
+in float vIsFallback;
 in float vCellPx;
 
 out vec4 outColor;
@@ -165,11 +169,14 @@ void main() {
 
   bool isSelected = abs(vFontIndex - uSelectedIndex) < 0.5;
   bool isHovered = !isSelected && abs(vFontIndex - uHoveredIndex) < 0.5;
+  bool isFallback = vIsFallback > 0.5;
   bool isDimmed =
     !isSelected &&
     uSelectedClusterId >= 0.0 &&
     abs(vClusterId - uSelectedClusterId) >= 0.5;
-  float contentOpacity = isDimmed ? 0.1 : 1.0;
+  float clusterOpacity = isDimmed ? 0.1 : 1.0;
+  float fallbackOpacity = isFallback ? (isSelected ? 0.5 : 0.16) : 1.0;
+  float contentOpacity = min(clusterOpacity, fallbackOpacity);
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
@@ -462,7 +469,7 @@ export class WebGLFontMapRenderer {
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
     gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(4, 1);
 
     gl.bindVertexArray(null);
@@ -568,7 +575,11 @@ export class WebGLFontMapRenderer {
     this.baseDirty = new Uint8Array(count).fill(1);
     this.hiResSlotOfFont = new Int32Array(count).fill(-1);
     this.hiResDirty = new Uint8Array(count).fill(1);
-    this.hiResSlotFloatBuf = new Float32Array(count).fill(-1);
+    this.hiResSlotFloatBuf = new Float32Array(count * 2);
+    for (let i = 0; i < count; i++) {
+      this.hiResSlotFloatBuf[i * 2] = -1;
+      this.hiResSlotFloatBuf[i * 2 + 1] = 0;
+    }
     this.fontOfHiResSlot = new Int32Array(this.hiResTotalSlots).fill(-1);
     this.hiResSlotLastUsed = new Uint32Array(this.hiResTotalSlots);
     this.freeHiResSlots = Array.from(
@@ -643,6 +654,18 @@ export class WebGLFontMapRenderer {
       this.currentPreviewText = trimmed;
       this.baseDirty.fill(1);
       this.hiResDirty.fill(1);
+      // Clear stale fallback flags until the new text is measured
+      let mutated = false;
+      for (let i = 0; i < this.fontCount; i++) {
+        if (this.hiResSlotFloatBuf[i * 2 + 1] !== 0) {
+          this.hiResSlotFloatBuf[i * 2 + 1] = 0;
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.hiResSlotVbo);
+        this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, this.hiResSlotFloatBuf);
+      }
     }
   }
 
@@ -651,6 +674,11 @@ export class WebGLFontMapRenderer {
       this.baseDirty[fontIndex] = 1;
       this.hiResDirty[fontIndex] = 1;
     }
+  }
+
+  invalidateAll(): void {
+    this.baseDirty.fill(1);
+    this.hiResDirty.fill(1);
   }
 
   private acquireHiResSlot(fontIndex: number, currentFrame: number): number {
@@ -678,13 +706,13 @@ export class WebGLFontMapRenderer {
       const evictedFont = this.fontOfHiResSlot[slot];
       if (evictedFont >= 0) {
         this.hiResSlotOfFont[evictedFont] = -1;
-        this.hiResSlotFloatBuf[evictedFont] = -1;
+        this.hiResSlotFloatBuf[evictedFont * 2] = -1;
         this.hiResDirty[evictedFont] = 1;
       }
     }
 
     this.hiResSlotOfFont[fontIndex] = slot;
-    this.hiResSlotFloatBuf[fontIndex] = slot;
+    this.hiResSlotFloatBuf[fontIndex * 2] = slot;
     this.fontOfHiResSlot[slot] = fontIndex;
     this.hiResSlotLastUsed[slot] = currentFrame;
     return slot;
@@ -695,6 +723,7 @@ export class WebGLFontMapRenderer {
     visibleIndices: readonly number[],
     physCellPx: number,
     isFontReady: (font: FontVariant, displayText: string) => boolean,
+    isFontFallback: (font: FontVariant, displayText: string) => boolean,
   ): boolean {
     if (!this.baseAtlasTex || visibleIndices.length === 0) return false;
 
@@ -736,6 +765,12 @@ export class WebGLFontMapRenderer {
       if (!font) continue;
       const cellText = resolveDisplayText(rawPreview, font);
       const baseFontSize = computeCellGlyphSize(BASE_TILE_PX, cellText);
+      const ready = isFontReady(font, cellText);
+      const fallbackVal = ready && isFontFallback(font, cellText) ? 1 : 0;
+      if (this.hiResSlotFloatBuf[idx * 2 + 1] !== fallbackVal) {
+        this.hiResSlotFloatBuf[idx * 2 + 1] = fallbackVal;
+        hiResSlotsMutated = true;
+      }
       this.rasterizeAndUploadTile(
         this.baseCtx,
         this.baseAlphaBuf,
@@ -745,7 +780,7 @@ export class WebGLFontMapRenderer {
         idx,
         cellText,
         baseFontSize,
-        isFontReady(font, cellText),
+        ready,
       );
       this.baseDirty[idx] = 0;
       uploaded++;
@@ -817,7 +852,32 @@ export class WebGLFontMapRenderer {
     ctx.clearRect(0, 0, tilePx, tilePx);
     ctx.globalAlpha = ready ? 1.0 : 0.16;
     ctx.fillStyle = '#000000';
-    ctx.font = buildCanvasFontShorthand(font, fontSize, effectiveWeight);
+
+    // Scale down fontSize if extreme ascenders/descenders or wide swashes would clip tile bounds
+    let fittedFontSize = fontSize;
+    ctx.font = buildCanvasFontShorthand(font, fittedFontSize, effectiveWeight);
+    const probe = ctx.measureText(displayText);
+    const inkH = probe.actualBoundingBoxAscent + probe.actualBoundingBoxDescent;
+    const inkW = probe.actualBoundingBoxLeft + probe.actualBoundingBoxRight;
+    const maxInkH = tilePx * 0.84;
+    const maxInkW = tilePx * 0.86;
+    if (
+      (Number.isFinite(inkH) && inkH > maxInkH) ||
+      (displayText.length <= 2 && Number.isFinite(inkW) && inkW > maxInkW)
+    ) {
+      const scaleH = inkH > maxInkH ? maxInkH / inkH : 1;
+      const scaleW =
+        displayText.length <= 2 && inkW > maxInkW ? maxInkW / inkW : 1;
+      fittedFontSize = Math.max(
+        8,
+        Math.floor(fittedFontSize * Math.min(scaleH, scaleW)),
+      );
+      ctx.font = buildCanvasFontShorthand(
+        font,
+        fittedFontSize,
+        effectiveWeight,
+      );
+    }
 
     const cx = tilePx / 2;
     const cy = tilePx / 2;

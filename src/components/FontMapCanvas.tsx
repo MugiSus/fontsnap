@@ -6,6 +6,10 @@ import type {
 } from '../types/font.ts';
 import type { FocusRequest } from '../state/appState.ts';
 import { fontLoader } from '../services/fontLoader.ts';
+import {
+  initFallbackDetector,
+  isFallbackText,
+} from '../services/fontFallbackDetector.ts';
 import { resolveDisplayText } from './specimenModel.ts';
 import { WebGLFontMapRenderer } from '../canvas/webglRenderer.ts';
 import { renderFallback2D } from '../canvas/fallback2dRenderer.ts';
@@ -79,6 +83,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     return idx !== undefined && idx >= 0 ? idx : -1;
   }
 
+  /**
+   * Finds the next occupied cell in `(dCol, dRow)` following text-editor
+   * navigation conventions:
+   * - Up/Down: move to the adjacent row at the same column, or the nearest
+   *   occupied column on that row when hitting an uneven edge.
+   * - Left/Right: advance strictly in left-to-right, top-to-bottom reading
+   *   order (wrapping to the next row's leftmost cell on Right, or the
+   *   previous row's rightmost cell on Left).
+   */
   function findNextOccupiedIndex(
     startCol: number,
     startRow: number,
@@ -87,14 +100,43 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   ): number {
     const cols = props.gridCols;
     const rows = props.gridRows;
-    let c = startCol + dCol;
-    let r = startRow + dRow;
-    while (c >= 0 && c < cols && r >= 0 && r < rows) {
-      const idx = props.gridIndex[r * cols + c];
-      if (idx !== undefined && idx >= 0) return idx;
-      c += dCol;
-      r += dRow;
+
+    if (dRow !== 0) {
+      for (let r = startRow + dRow; r >= 0 && r < rows; r += dRow) {
+        const direct = props.gridIndex[r * cols + startCol];
+        if (direct !== undefined && direct >= 0) return direct;
+
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        const rowOff = r * cols;
+        for (let c = 0; c < cols; c++) {
+          const idx = props.gridIndex[rowOff + c];
+          if (idx !== undefined && idx >= 0) {
+            const dist = Math.abs(c - startCol);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = idx;
+            }
+          }
+        }
+        if (bestIdx >= 0) return bestIdx;
+      }
+      return -1;
     }
+
+    if (dCol !== 0) {
+      const total = cols * rows;
+      const startSlot = startRow * cols + startCol;
+      for (
+        let slot = startSlot + dCol;
+        slot >= 0 && slot < total;
+        slot += dCol
+      ) {
+        const idx = props.gridIndex[slot];
+        if (idx !== undefined && idx >= 0) return idx;
+      }
+    }
+
     return -1;
   }
 
@@ -372,6 +414,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
 
     const isFontReady = (font: FontVariant, displayText: string) =>
       fontLoader.isReady(font, displayText, font.weight);
+    const isFontFallback = (font: FontVariant, displayText: string) =>
+      isFallbackText(font, displayText, font.weight);
 
     if (webglRenderer) {
       const physCellPx = BASE_CELL_SIZE * zoom * dpr;
@@ -380,6 +424,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         visibleIndices,
         physCellPx,
         isFontReady,
+        isFontFallback,
       );
 
       webglRenderer.render({
@@ -419,6 +464,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         hoveredIndex: hoveredFontIndex,
         keyboardFocus: isKeyboardFocus,
         isFontReady,
+        isFontFallback,
       });
     }
 
@@ -502,6 +548,10 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   });
 
   onMount(() => {
+    void initFallbackDetector().then(() => {
+      webglRenderer?.invalidateAll();
+      scheduleRender();
+    });
     initRenderer();
     resizeCanvas();
 

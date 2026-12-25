@@ -257,6 +257,7 @@ body,
 .specimen-detail-stage {
   flex: 1;
   min-height: 0;
+  container-type: size;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -265,8 +266,8 @@ body,
 }
 
 .specimen-detail-preview {
-  line-height: 1.4;
-  padding: 0.15em 0.12em;
+  line-height: 1.25;
+  padding: 0.08em 0.12em;
   text-align: center;
   color: #000000;
   max-width: 100%;

@@ -28,9 +28,25 @@ export const SPECIMEN_CHARSET = {
 
 export const DEFAULT_SPECIMEN_TEXT = 'Aa';
 
-export function resolveDisplayText(previewText: string): string {
+/**
+ * Derives a 2-character periodic-table-style symbol from a font family name
+ * (e.g. "Inter" -> "In", "Libre Baskerville" -> "Li", "K2D" -> "K2").
+ */
+export function getFontElementSymbol(family: string): string {
+  const compact = family.replace(/\s+/g, '');
+  const chars = Array.from(compact);
+  if (chars.length === 0) return DEFAULT_SPECIMEN_TEXT;
+  if (chars.length === 1) return chars[0].toUpperCase();
+  return `${chars[0].toUpperCase()}${chars[1].toLowerCase()}`;
+}
+
+export function resolveDisplayText(
+  previewText: string,
+  font?: FontVariant,
+): string {
   const trimmed = previewText.trim();
-  return trimmed.length > 0 ? trimmed : DEFAULT_SPECIMEN_TEXT;
+  if (trimmed.length > 0) return trimmed;
+  return font ? getFontElementSymbol(font.family) : DEFAULT_SPECIMEN_TEXT;
 }
 
 export function buildCssFontFamily(font: FontVariant): string {
@@ -112,7 +128,7 @@ export function createSpecimenModel(
     font,
     effectiveWeight,
     effectiveWeightLabel: formatWeightStyle(effectiveWeight, font.style),
-    displayText: resolveDisplayText(previewText),
+    displayText: resolveDisplayText(previewText, font),
     cssFontFamily: buildCssFontFamily(font),
     selected,
     colors: selected

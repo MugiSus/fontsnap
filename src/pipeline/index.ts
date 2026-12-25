@@ -17,3 +17,7 @@ export {
 } from './layout/shufflesnap.ts';
 export { runAHC, angleToClusterColor } from './clustering/ahc.ts';
 export type { AHCConfig, AHCResult, LinkageMethod } from './clustering/ahc.ts';
+export {
+  labelFontClipClusters,
+  labelLiveGlyphClusters,
+} from './clustering/clusterLabeler.ts';

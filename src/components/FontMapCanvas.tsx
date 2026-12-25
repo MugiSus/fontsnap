@@ -6,6 +6,7 @@ import type {
 } from '../types/font.ts';
 import type { FocusRequest } from '../state/appState.ts';
 import { fontLoader } from '../services/fontLoader.ts';
+import { resolveDisplayText } from './specimenModel.ts';
 import { WebGLFontMapRenderer } from '../canvas/webglRenderer.ts';
 import { renderFallback2D } from '../canvas/fallback2dRenderer.ts';
 import {
@@ -40,13 +41,19 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let fontIdToIndex = new Map<string, number>();
   let currentMapWeight: WeightStep = 400;
   let hoveredFontIndex = -1;
+  let isKeyboardFocus = false;
 
   const [isNavigating, setIsNavigating] = createSignal(false);
+  const [liveAnnouncement, setLiveAnnouncement] = createSignal('');
 
   // Reusable per-frame buffers
   const visibleEntries: { idx: number; order: number }[] = [];
   const visibleIndices: number[] = [];
-  const visibleFontsToLoad: { font: FontVariant; weight: number }[] = [];
+  const visibleFontsToLoad: {
+    font: FontVariant;
+    weight: number;
+    sampleText: string;
+  }[] = [];
 
   let rafId: number | null = null;
   let needsRender = true;
@@ -62,6 +69,162 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (!cell) return -1;
     const idx = props.gridIndex[cell.row * props.gridCols + cell.col];
     return idx !== undefined && idx >= 0 ? idx : -1;
+  }
+
+  function findNextOccupiedIndex(
+    startCol: number,
+    startRow: number,
+    dCol: number,
+    dRow: number,
+  ): number {
+    const cols = props.gridCols;
+    const rows = props.gridRows;
+    let c = startCol + dCol;
+    let r = startRow + dRow;
+    while (c >= 0 && c < cols && r >= 0 && r < rows) {
+      const idx = props.gridIndex[r * cols + c];
+      if (idx !== undefined && idx >= 0) return idx;
+      c += dCol;
+      r += dRow;
+    }
+    return -1;
+  }
+
+  function announceFont(font: FontVariant, selected: boolean): void {
+    setLiveAnnouncement(
+      `${font.family}, ${font.weightLabel}${selected ? ', selected' : ''}`,
+    );
+  }
+
+  function resolveInitialKeyboardIndex(): number {
+    if (hoveredFontIndex >= 0 && hoveredFontIndex < props.fonts.length) {
+      return hoveredFontIndex;
+    }
+    const sel = props.selectedSelection;
+    if (sel && sel.weight === props.mapWeight) {
+      const selIdx = fontIdToIndex.get(sel.fontId);
+      if (selIdx !== undefined) return selIdx;
+    }
+    const centerIdx = resolveFontIndex(camera.getViewportCenterCell());
+    if (centerIdx >= 0) return centerIdx;
+    return props.fonts.length > 0 ? 0 : -1;
+  }
+
+  function handleCanvasFocus(): void {
+    isKeyboardFocus = true;
+    const idx = resolveInitialKeyboardIndex();
+    if (idx >= 0) {
+      hoveredFontIndex = idx;
+      const font = props.fonts[idx];
+      if (font) {
+        const sel = props.selectedSelection;
+        const isSel =
+          sel !== null &&
+          sel.fontId === font.id &&
+          sel.weight === props.mapWeight;
+        announceFont(font, isSel);
+      }
+      scheduleRender();
+    }
+  }
+
+  function handleCanvasBlur(): void {
+    if (isKeyboardFocus) {
+      isKeyboardFocus = false;
+      hoveredFontIndex = -1;
+      scheduleRender();
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent): void {
+    if (props.fonts.length === 0) return;
+
+    if (
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight'
+    ) {
+      e.preventDefault();
+      isKeyboardFocus = true;
+      const currentIdx = resolveInitialKeyboardIndex();
+      if (currentIdx < 0) return;
+      const currentFont = props.fonts[currentIdx];
+      if (!currentFont) return;
+
+      const dCol = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      const dRow = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+
+      const nextIdx =
+        hoveredFontIndex < 0
+          ? currentIdx
+          : findNextOccupiedIndex(
+              currentFont.gridX,
+              currentFont.gridY,
+              dCol,
+              dRow,
+            );
+      const targetIdx = nextIdx >= 0 ? nextIdx : currentIdx;
+      const targetFont = props.fonts[targetIdx];
+      if (!targetFont) return;
+
+      hoveredFontIndex = targetIdx;
+      camera.ensureCellVisible(targetFont.gridX, targetFont.gridY);
+      const sel = props.selectedSelection;
+      const isSel =
+        sel !== null &&
+        sel.fontId === targetFont.id &&
+        sel.weight === props.mapWeight;
+      announceFont(targetFont, isSel);
+      scheduleRender();
+      return;
+    }
+
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const idx = resolveInitialKeyboardIndex();
+      if (idx < 0) return;
+      const font = props.fonts[idx];
+      if (!font) return;
+      const sel = props.selectedSelection;
+      const wasSelected =
+        sel !== null &&
+        sel.fontId === font.id &&
+        sel.weight === props.mapWeight;
+      props.onSelectFont(font, { allowToggle: true });
+      setLiveAnnouncement(
+        wasSelected
+          ? `${font.family} deselected`
+          : `${font.family}, ${font.weightLabel}, selected`,
+      );
+      scheduleRender();
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      props.onClearSelection();
+      setLiveAnnouncement('Selection cleared');
+      scheduleRender();
+      return;
+    }
+
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      camera.zoomAtCenter(1.25);
+      return;
+    }
+
+    if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      camera.zoomAtCenter(1 / 1.25);
+      return;
+    }
+
+    if (e.key === '0') {
+      e.preventDefault();
+      camera.fitToGrid();
+    }
   }
 
   const camera = new MapCameraController({
@@ -164,8 +327,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       visibleIndices.push(idx);
       if (shouldLoadFonts) {
         const font = props.fonts[idx];
-        if (font && !fontLoader.isReady(font, preview, font.weight)) {
-          visibleFontsToLoad.push({ font, weight: font.weight });
+        if (font) {
+          const cellText = resolveDisplayText(preview, font);
+          if (!fontLoader.isReady(font, cellText, font.weight)) {
+            visibleFontsToLoad.push({
+              font,
+              weight: font.weight,
+              sampleText: cellText,
+            });
+          }
         }
       }
     }
@@ -221,6 +391,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         selectedIndex,
         selectedClusterId: activeHighlightClusterId,
         hoveredIndex: hoveredFontIndex,
+        keyboardFocus: isKeyboardFocus,
       });
 
       if (hasMoreDirty) {
@@ -244,6 +415,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         selectedIndex,
         selectedClusterId: activeHighlightClusterId,
         hoveredIndex: hoveredFontIndex,
+        keyboardFocus: isKeyboardFocus,
         isFontReady,
       });
     }
@@ -396,12 +568,28 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
           canvasRef = el;
         }}
         class='map-canvas'
-        onPointerDown={(e) => camera.handlePointerDown(e)}
-        onPointerMove={(e) => camera.handlePointerMove(e)}
+        tabIndex={0}
+        role='application'
+        aria-roledescription='2D font grid'
+        aria-label='Font ShuffleSnap map. Use arrow keys to move focus, Enter or Space to select, Escape to clear selection, plus or minus to zoom, 0 to reset view.'
+        onFocus={handleCanvasFocus}
+        onBlur={handleCanvasBlur}
+        onKeyDown={handleKeyDown}
+        onPointerDown={(e) => {
+          isKeyboardFocus = false;
+          camera.handlePointerDown(e);
+        }}
+        onPointerMove={(e) => {
+          isKeyboardFocus = false;
+          camera.handlePointerMove(e);
+        }}
         onPointerUp={(e) => camera.handlePointerUp(e)}
         onPointerCancel={(e) => camera.handlePointerCancel(e)}
         onPointerLeave={() => camera.handlePointerLeave()}
       />
+      <div class='sr-only' aria-live='polite' aria-atomic='true'>
+        {liveAnnouncement()}
+      </div>
       <Show when={isNavigating()}>
         <div class='map-pan-crosshair' aria-hidden='true' />
       </Show>

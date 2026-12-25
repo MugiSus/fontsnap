@@ -23,6 +23,7 @@ export interface GlyphShuffleSnapWorkerResult {
   clusterAngles: Float64Array;
   clusterColors: [number, number, number][];
   clusterCssColors: string[];
+  clusterLabels: string[];
   elapsedMs: number;
 }
 
@@ -84,6 +85,7 @@ class MapWorkerClient {
           clusterAngles: msg.clusterAngles,
           clusterColors: msg.clusterColors,
           clusterCssColors: msg.clusterCssColors,
+          clusterLabels: msg.clusterLabels,
           elapsedMs: msg.elapsedMs,
         } satisfies GlyphShuffleSnapWorkerResult);
       }

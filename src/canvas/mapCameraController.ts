@@ -149,6 +149,60 @@ export class MapCameraController {
     this.cb.onRenderNeeded();
   }
 
+  /**
+   * Pans the camera by the minimum amount required to keep `(col, row)` inside
+   * the viewport with a small margin during keyboard arrow navigation.
+   */
+  ensureCellVisible(col: number, row: number): void {
+    const rect = this.cb.getCanvasRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return;
+
+    const viewW = rect.width / this.zoom;
+    const viewH = rect.height / this.zoom;
+    const margin = Math.min(BASE_CELL_SIZE * 0.5, viewW * 0.2, viewH * 0.2);
+
+    const cellLeft = col * BASE_CELL_SIZE;
+    const cellRight = cellLeft + BASE_CELL_SIZE;
+    const cellTop = row * BASE_CELL_SIZE;
+    const cellBottom = cellTop + BASE_CELL_SIZE;
+
+    let moved = false;
+    if (cellLeft - margin < this.camX) {
+      this.camX = cellLeft - margin;
+      moved = true;
+    } else if (cellRight + margin > this.camX + viewW) {
+      this.camX = cellRight + margin - viewW;
+      moved = true;
+    }
+
+    if (cellTop - margin < this.camY) {
+      this.camY = cellTop - margin;
+      moved = true;
+    } else if (cellBottom + margin > this.camY + viewH) {
+      this.camY = cellBottom + margin - viewH;
+      moved = true;
+    }
+
+    if (moved) {
+      this.cb.onRenderNeeded();
+    }
+  }
+
+  zoomAtCenter(factor: number): void {
+    const rect = this.cb.getCanvasRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
+    if (nextZoom === this.zoom) return;
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const worldX = this.camX + cx / this.zoom;
+    const worldY = this.camY + cy / this.zoom;
+    this.zoom = nextZoom;
+    this.camX = worldX - cx / this.zoom;
+    this.camY = worldY - cy / this.zoom;
+    this.cb.onRenderNeeded();
+  }
+
   screenToCell(clientX: number, clientY: number): GridCoord | null {
     const rect = this.cb.getCanvasRect();
     const { cols, rows } = this.cb.getGridSize();

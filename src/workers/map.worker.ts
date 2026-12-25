@@ -1,4 +1,5 @@
 import { runAHC } from '../pipeline/clustering/ahc.ts';
+import { labelLiveGlyphClusters } from '../pipeline/clustering/clusterLabeler.ts';
 import { HOGGlyphFeatureExtractor } from '../pipeline/features/hogGlyphExtractor.ts';
 import type { GlyphFeatureInput } from '../pipeline/features/hogGlyphExtractor.ts';
 import type { Point2D } from '../pipeline/interfaces.ts';
@@ -70,6 +71,7 @@ export type MapWorkerResponse =
       clusterAngles: Float64Array;
       clusterColors: [number, number, number][];
       clusterCssColors: string[];
+      clusterLabels: string[];
       elapsedMs: number;
     };
 
@@ -206,6 +208,10 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
       distanceThreshold: 0,
       targetClusterCount: targetClusters,
     });
+    const clusterLabels = labelLiveGlyphClusters(
+      ahc.labels,
+      inputs.map((inp) => inp.glyphs[0]),
+    );
 
     const cells = layoutEngine.layout(points, {
       cols,
@@ -237,6 +243,7 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
       clusterAngles: ahc.colorAngles,
       clusterColors: ahc.rgbColors,
       clusterCssColors: ahc.cssColors,
+      clusterLabels,
       elapsedMs: performance.now() - t0,
     };
     self.postMessage(response, {

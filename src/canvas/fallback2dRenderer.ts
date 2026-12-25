@@ -23,6 +23,7 @@ export interface Fallback2DRenderParams {
   selectedIndex: number;
   selectedClusterId: number;
   hoveredIndex: number;
+  keyboardFocus: boolean;
   isFontReady: (font: FontVariant, displayText: string) => boolean;
 }
 
@@ -47,6 +48,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
     selectedIndex,
     selectedClusterId,
     hoveredIndex,
+    keyboardFocus,
     isFontReady,
   } = params;
 
@@ -67,8 +69,6 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
     Math.ceil((camY + heightCss / zoom) / cellSize),
   );
 
-  const display = resolveDisplayText(previewText);
-  const fontSize = computeCellGlyphSize(cellPx, display);
   const shadowOffset =
     cellPx >= 16 ? 4 : Math.max(1, Math.floor(cellPx * 0.25));
 
@@ -123,18 +123,31 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
         ctx.fillRect(x, y, swatch, swatch);
       }
 
-      const ready = isFontReady(font, display);
+      const cellText = resolveDisplayText(previewText, font);
+      const fontSize = computeCellGlyphSize(cellPx, cellText);
+      const ready = isFontReady(font, cellText);
       ctx.globalAlpha = ready ? baseAlpha : baseAlpha * 0.16;
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
       drawCenteredCanvasText(
         ctx,
-        display,
+        cellText,
         x + cellPx / 2,
         y + cellPx / 2,
         cellPx - 10,
       );
       ctx.restore();
+
+      if (isHovered && keyboardFocus) {
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(
+          Math.round(x) + 1,
+          Math.round(y) + 1,
+          Math.max(1, Math.round(cellPx) - 2),
+          Math.max(1, Math.round(cellPx) - 2),
+        );
+      }
     }
   }
 

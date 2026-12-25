@@ -99,6 +99,7 @@ uniform float uDpr;
 uniform float uSelectedIndex;
 uniform float uSelectedClusterId;
 uniform float uHoveredIndex;
+uniform float uKeyboardFocus;
 uniform float uShadowPass;
 uniform float uAtlasTilesPerSide;
 uniform float uTilesPerLayer;
@@ -182,6 +183,20 @@ void main() {
     return;
   }
 
+  // Crisp 2px keyboard focus ring on the keyboard-focused cell (WCAG 2.4.7)
+  if (isHovered && uKeyboardFocus > 0.5) {
+    float ring = 2.0;
+    bool onFocusRing =
+      localPx.x < ring ||
+      localPx.y < ring ||
+      localPx.x >= vCellPx - ring ||
+      localPx.y >= vCellPx - ring;
+    if (onFocusRing) {
+      outColor = vec4(vec3(0.0), 1.0);
+      return;
+    }
+  }
+
   // Bold solid AHC cluster color square at top-left corner (behind glyph ink)
   float swatchLeft = (!isSelected && drawLeft) ? borderWidth : 0.0;
   float swatchTop = (!isSelected && drawTop) ? borderWidth : 0.0;
@@ -232,6 +247,7 @@ export interface WebGLRenderState {
   selectedIndex: number;
   selectedClusterId: number;
   hoveredIndex: number;
+  keyboardFocus: boolean;
 }
 
 function compileShader(
@@ -320,6 +336,7 @@ export class WebGLFontMapRenderer {
   private readonly uSelectedIndex: WebGLUniformLocation | null;
   private readonly uSelectedClusterId: WebGLUniformLocation | null;
   private readonly uHoveredIndex: WebGLUniformLocation | null;
+  private readonly uKeyboardFocus: WebGLUniformLocation | null;
   private readonly uShadowPass: WebGLUniformLocation | null;
   private readonly uAtlasTilesPerSide: WebGLUniformLocation | null;
   private readonly uTilesPerLayer: WebGLUniformLocation | null;
@@ -334,7 +351,7 @@ export class WebGLFontMapRenderer {
 
   // Per-font state
   private fontCount = 0;
-  private currentDisplayText = '';
+  private currentPreviewText = '';
   private baseDirty = new Uint8Array(0);
 
   // Hi-res LRU upgrade state
@@ -375,6 +392,7 @@ export class WebGLFontMapRenderer {
       'uSelectedClusterId',
     );
     this.uHoveredIndex = gl.getUniformLocation(this.program, 'uHoveredIndex');
+    this.uKeyboardFocus = gl.getUniformLocation(this.program, 'uKeyboardFocus');
     this.uShadowPass = gl.getUniformLocation(this.program, 'uShadowPass');
     this.uAtlasTilesPerSide = gl.getUniformLocation(
       this.program,
@@ -510,9 +528,9 @@ export class WebGLFontMapRenderer {
   }
 
   setPreviewText(previewText: string): void {
-    const display = resolveDisplayText(previewText);
-    if (display !== this.currentDisplayText) {
-      this.currentDisplayText = display;
+    const trimmed = previewText.trim();
+    if (trimmed !== this.currentPreviewText) {
+      this.currentPreviewText = trimmed;
       this.baseDirty.fill(1);
       this.hiResDirty.fill(1);
     }
@@ -571,7 +589,7 @@ export class WebGLFontMapRenderer {
     if (!this.baseAtlasTex || visibleIndices.length === 0) return false;
 
     const gl = this.gl;
-    const displayText = this.currentDisplayText || 'Aa';
+    const rawPreview = this.currentPreviewText;
     const wantHiRes =
       this.hiResEnabled &&
       this.hiResCtx !== null &&
@@ -593,7 +611,6 @@ export class WebGLFontMapRenderer {
     let hasMore = false;
     let hiResSlotsMutated = false;
 
-    const baseFontSize = computeCellGlyphSize(BASE_TILE_PX, displayText);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.baseAtlasTex);
 
     for (let i = 0; i < visibleIndices.length; i++) {
@@ -607,6 +624,8 @@ export class WebGLFontMapRenderer {
 
       const font = fonts[idx];
       if (!font) continue;
+      const cellText = resolveDisplayText(rawPreview, font);
+      const baseFontSize = computeCellGlyphSize(BASE_TILE_PX, cellText);
       this.rasterizeAndUploadTile(
         this.baseCtx,
         this.baseAlphaBuf,
@@ -614,9 +633,9 @@ export class WebGLFontMapRenderer {
         font,
         font.weight,
         idx,
-        displayText,
+        cellText,
         baseFontSize,
-        isFontReady(font, displayText),
+        isFontReady(font, cellText),
       );
       this.baseDirty[idx] = 0;
       uploaded++;
@@ -629,7 +648,6 @@ export class WebGLFontMapRenderer {
       this.hiResCtx &&
       this.hiResAlphaBuf
     ) {
-      const hiFontSize = computeCellGlyphSize(HIRES_TILE_PX, displayText);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hiResAtlasTex);
 
       for (let i = 0; i < visibleIndices.length; i++) {
@@ -649,6 +667,8 @@ export class WebGLFontMapRenderer {
         if (slot < 0) break;
         if (slot !== prevSlot) hiResSlotsMutated = true;
 
+        const cellText = resolveDisplayText(rawPreview, font);
+        const hiFontSize = computeCellGlyphSize(HIRES_TILE_PX, cellText);
         this.rasterizeAndUploadTile(
           this.hiResCtx,
           this.hiResAlphaBuf,
@@ -656,9 +676,9 @@ export class WebGLFontMapRenderer {
           font,
           font.weight,
           slot,
-          displayText,
+          cellText,
           hiFontSize,
-          isFontReady(font, displayText),
+          isFontReady(font, cellText),
         );
         this.hiResDirty[idx] = 0;
         uploaded++;
@@ -754,6 +774,7 @@ export class WebGLFontMapRenderer {
     gl.uniform1f(this.uSelectedIndex, state.selectedIndex);
     gl.uniform1f(this.uSelectedClusterId, state.selectedClusterId);
     gl.uniform1f(this.uHoveredIndex, state.hoveredIndex);
+    gl.uniform1f(this.uKeyboardFocus, state.keyboardFocus ? 1.0 : 0.0);
     gl.uniform1f(this.uAtlasTilesPerSide, ATLAS_TILES_PER_SIDE);
     gl.uniform1f(this.uTilesPerLayer, TILES_PER_LAYER);
     gl.uniform1f(this.uBaseTilePx, BASE_TILE_PX);

@@ -1,11 +1,7 @@
 import { createEffect, createMemo, Match, Show, Switch } from 'solid-js';
 import type { FontVariant, SpecimenMetadataOptions } from '../types/font.ts';
 import { fontLoader } from '../services/fontLoader.ts';
-import {
-  createSpecimenModel,
-  DEFAULT_SPECIMEN_TEXT,
-  SPECIMEN_CHARSET,
-} from './specimenModel.ts';
+import { createSpecimenModel, SPECIMEN_CHARSET } from './specimenModel.ts';
 import type { SpecimenVariant } from './specimenModel.ts';
 
 export type { SpecimenVariant };
@@ -71,7 +67,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
   });
 
   const hasCustomPreview = createMemo(
-    () => model().displayText !== DEFAULT_SPECIMEN_TEXT,
+    () => props.previewText.trim().length > 0,
   );
 
   const encodedFamily = createMemo(() =>
@@ -247,17 +243,34 @@ export function FontSpecimen(props: FontSpecimenProps) {
 
       <Match when={variant() === 'detail'}>
         <div class='specimen-detail'>
-          <Show
-            when={
-              model().metadata.showClusterSwatch && props.font.clusterCssColor
-            }
-          >
-            <span
-              class='cluster-swatch cluster-swatch-detail'
-              style={{ background: props.font.clusterCssColor }}
-              title={`Cluster ${props.font.clusterId}`}
-            />
-          </Show>
+          <div class='specimen-detail-header'>
+            <Show
+              when={
+                model().metadata.showClusterSwatch && props.font.clusterCssColor
+              }
+            >
+              <span
+                class='cluster-swatch cluster-swatch-detail'
+                style={{ background: props.font.clusterCssColor }}
+                title={`Cluster ${props.font.clusterId}`}
+              />
+            </Show>
+            <Show when={model().metadata.showLabel}>
+              <div class='specimen-detail-title'>
+                <span class='panel-label-text'>Specimen</span>
+                <Show when={props.font.clusterLabel}>
+                  {(label) => (
+                    <span
+                      class='specimen-cluster-hint'
+                      style={{ color: props.font.clusterCssColor }}
+                    >
+                      {label()}
+                    </span>
+                  )}
+                </Show>
+              </div>
+            </Show>
+          </div>
 
           <div class='specimen-detail-stage'>
             <div

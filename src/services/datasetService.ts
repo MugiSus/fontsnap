@@ -2,7 +2,7 @@ import type { FontDataset } from '../types/font.ts';
 import { getCachedDataset, saveCachedDataset } from './db.ts';
 import { mapWorkerClient } from './mapWorkerClient.ts';
 
-export const DATASET_VERSION = '5.1.0';
+export const DATASET_VERSION = '5.2.0';
 const DATASET_URL = '/data/fonts.json';
 
 export interface LoadedDatasetResult {

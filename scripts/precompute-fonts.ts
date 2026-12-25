@@ -29,6 +29,7 @@ import * as ort from 'onnxruntime-node';
 import opentype from 'opentype.js';
 import {
   HOGGlyphFeatureExtractor,
+  labelFontClipClusters,
   normalizePoints,
   runAHC,
   ShuffleSnapLayout,
@@ -652,6 +653,15 @@ async function main() {
     distanceThreshold: 0.25,
     targetClusterCount: 0,
   });
+  const clusterLabels =
+    featureAlgorithmName === 'fontclip-vit-b32-pangram-35attr'
+      ? labelFontClipClusters(
+          ahc.labels,
+          featureMatrix,
+          FONTCLIP_ATTRIBUTES,
+          valid.map((v) => v.candidate.category),
+        )
+      : valid.map((v) => `${v.candidate.category}-ish`);
   console.log(
     `    AHC produced ${ahc.clusterCount} clusters (cutHeight=${ahc.cutHeight.toFixed(4)}) in ${((performance.now() - tCluster) / 1000).toFixed(2)}s.`,
   );
@@ -703,6 +713,7 @@ async function main() {
     clusterAngle: Number(ahc.colorAngles[i].toFixed(4)),
     clusterColor: ahc.rgbColors[i],
     clusterCssColor: ahc.cssColors[i],
+    clusterLabel: clusterLabels[i],
   }));
 
   // Build dedicated ShuffleSnap grid maps for each weight step (100..900)
@@ -740,7 +751,7 @@ async function main() {
   }
 
   const dataset: FontDataset = {
-    version: '5.1.0',
+    version: '5.2.0',
     generatedAt: new Date().toISOString(),
     algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${reducer.name}+${layoutEngine.name}`,
     gridCols: cols,

@@ -38,6 +38,8 @@ export interface FontVariant {
   clusterColor: [number, number, number];
   /** Precomputed CSS color string (JzCzhz gamut-mapped) */
   clusterCssColor: string;
+  /** Heuristic typographic descriptor for this cluster (e.g. "Formal Serif-ish") */
+  clusterLabel?: string;
 }
 
 /**

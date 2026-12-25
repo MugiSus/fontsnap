@@ -162,13 +162,18 @@ class GoogleFontLoader {
    * Uses compact `&text=` subsetting so even CJK fonts load in milliseconds.
    */
   requestMany(
-    entries: readonly { font: FontVariant; weight: number }[],
-    sampleText?: string,
+    entries: readonly {
+      font: FontVariant;
+      weight: number;
+      sampleText?: string;
+    }[],
+    defaultSampleText?: string,
   ): void {
-    const text = (sampleText ?? 'Aa').trim() || 'Aa';
+    const fallbackText = (defaultSampleText ?? 'Aa').trim() || 'Aa';
     let added = false;
     for (let i = 0; i < entries.length; i++) {
-      const { font, weight } = entries[i];
+      const { font, weight, sampleText } = entries[i];
+      const text = (sampleText ?? fallbackText).trim() || fallbackText;
       if (this.isReady(font, text, weight)) continue;
       if (this.enqueue(font, weight, text, false)) {
         added = true;
@@ -224,54 +229,83 @@ class GoogleFontLoader {
   private flush(): void {
     if (this.queued.size === 0) return;
 
-    // Group queued items by `(full, uniqueChars)` so each batch shares one compact `&text=` param
-    const groups = new Map<string, QueuedFace[]>();
+    const fullItems: QueuedFace[] = [];
+    const subsetItems: QueuedFace[] = [];
     for (const [key, item] of this.queued) {
       this.queued.delete(key);
       this.loadingKeys.add(key);
-      const groupKey = item.full ? '__full__' : uniqueChars(item.sampleText);
-      let list = groups.get(groupKey);
-      if (!list) {
-        list = [];
-        groups.set(groupKey, list);
+      if (item.full) {
+        fullItems.push(item);
+      } else {
+        subsetItems.push(item);
       }
-      list.push(item);
     }
 
-    // Pack stylesheet requests up to ~1600 URL chars (~40-50 families per CSS2 request)
-    // so an entire viewport loads in 1-2 parallel round-trips instead of many waves
+    // Pack stylesheet requests up to ~1600 URL chars (~40-50 families per CSS2 request).
+    // For subset batches, take the union of unique chars across the batch so even
+    // per-font periodic-table symbols ("In", "Ro", "Li", ...) load in 1-2 requests.
     const MAX_URL_LENGTH = 1600;
     const BASE_URL_OVERHEAD = 64;
 
-    for (const [groupKey, items] of groups) {
-      const isFull = groupKey === '__full__';
-      const subsetChars = isFull ? null : groupKey;
-      const textParamLen =
-        subsetChars && subsetChars.length > 0
-          ? `&text=${encodeURIComponent(subsetChars)}`.length
-          : 0;
-
+    if (fullItems.length > 0) {
       let currentBatch: QueuedFace[] = [];
-      let currentLen = BASE_URL_OVERHEAD + textParamLen;
-
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
+      let currentLen = BASE_URL_OVERHEAD;
+      for (let i = 0; i < fullItems.length; i++) {
+        const item = fullItems[i];
         const estParamLen = encodeURIComponent(item.font.family).length + 24;
         if (
           currentBatch.length > 0 &&
           currentLen + estParamLen > MAX_URL_LENGTH
         ) {
-          this.loadStylesheetBatch(currentBatch, subsetChars);
+          this.loadStylesheetBatch(currentBatch, null);
           currentBatch = [];
-          currentLen = BASE_URL_OVERHEAD + textParamLen;
+          currentLen = BASE_URL_OVERHEAD;
         }
         currentBatch.push(item);
         currentLen += estParamLen;
       }
-
       if (currentBatch.length > 0) {
-        this.loadStylesheetBatch(currentBatch, subsetChars);
+        this.loadStylesheetBatch(currentBatch, null);
       }
+    }
+
+    if (subsetItems.length > 0) {
+      let currentBatch: QueuedFace[] = [];
+      let currentChars = new Set<string>();
+      let currentFamilyLen = BASE_URL_OVERHEAD;
+
+      const emitSubsetBatch = () => {
+        if (currentBatch.length === 0) return;
+        const charsStr = Array.from(currentChars).sort().join('');
+        this.loadStylesheetBatch(currentBatch, charsStr);
+        currentBatch = [];
+        currentChars = new Set<string>();
+        currentFamilyLen = BASE_URL_OVERHEAD;
+      };
+
+      for (let i = 0; i < subsetItems.length; i++) {
+        const item = subsetItems[i];
+        const estParamLen = encodeURIComponent(item.font.family).length + 24;
+        const nextChars = new Set(currentChars);
+        for (const ch of item.sampleText) {
+          if (ch.trim()) nextChars.add(ch);
+        }
+        const textParamLen =
+          encodeURIComponent(` ${Array.from(nextChars).join('')}`).length + 6;
+
+        if (
+          currentBatch.length > 0 &&
+          currentFamilyLen + estParamLen + textParamLen > MAX_URL_LENGTH
+        ) {
+          emitSubsetBatch();
+        }
+        currentBatch.push(item);
+        currentFamilyLen += estParamLen;
+        for (const ch of item.sampleText) {
+          if (ch.trim()) currentChars.add(ch);
+        }
+      }
+      emitSubsetBatch();
     }
   }
 

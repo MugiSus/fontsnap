@@ -189,9 +189,13 @@ body,
   flex-shrink: 0;
 }
 
-.cluster-swatch-md {
-  width: 20px;
-  height: 20px;
+.cluster-swatch-detail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 24px;
+  z-index: 0;
 }
 
 .cluster-swatch-sm {
@@ -209,18 +213,11 @@ body,
 
 /* FontSpecimen: detail mode */
 .specimen-detail {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   width: 100%;
-}
-
-.specimen-detail-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 16px 0;
-  flex-shrink: 0;
 }
 
 .specimen-detail-stage {
@@ -234,6 +231,8 @@ body,
 }
 
 .specimen-detail-preview {
+  position: relative;
+  z-index: 1;
   line-height: 1.05;
   text-align: center;
   color: #000000;
@@ -560,8 +559,9 @@ body,
     padding: 4px;
   }
 
-  .specimen-detail-header {
-    padding: 12px 12px 0;
+  .cluster-swatch-detail {
+    width: 18px;
+    height: 18px;
   }
 
   .specimen-detail-stage {

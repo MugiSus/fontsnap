@@ -247,22 +247,16 @@ export function FontSpecimen(props: FontSpecimenProps) {
 
       <Match when={variant() === 'detail'}>
         <div class='specimen-detail'>
-          <Show when={model().metadata.showLabel}>
-            <div class='specimen-detail-header'>
-              <span class='panel-label-text'>Specimen</span>
-              <Show
-                when={
-                  model().metadata.showClusterSwatch &&
-                  props.font.clusterCssColor
-                }
-              >
-                <span
-                  class='cluster-swatch cluster-swatch-md'
-                  style={{ background: props.font.clusterCssColor }}
-                  title={`Cluster ${props.font.clusterId}`}
-                />
-              </Show>
-            </div>
+          <Show
+            when={
+              model().metadata.showClusterSwatch && props.font.clusterCssColor
+            }
+          >
+            <span
+              class='cluster-swatch cluster-swatch-detail'
+              style={{ background: props.font.clusterCssColor }}
+              title={`Cluster ${props.font.clusterId}`}
+            />
           </Show>
 
           <div class='specimen-detail-stage'>

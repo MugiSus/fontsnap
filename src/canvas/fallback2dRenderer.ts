@@ -75,15 +75,23 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
   const shadowOffset =
     cellPx >= 16 ? 4 : Math.max(1, Math.floor(cellPx * 0.25));
 
-  // Pass 1: solid +4px bottom-right hard shadow behind occupied cells
+  // Pass 1: extruded prism bottom-right hard shadow behind occupied cells
   ctx.fillStyle = '#B0B0B0';
   for (let r = minRow; r <= maxRow; r++) {
-    const y = (r * cellSize - camY) * zoom + shadowOffset;
+    const y = (r * cellSize - camY) * zoom;
     const rowOff = r * gridCols;
     for (let c = minCol; c <= maxCol; c++) {
       if (gridIndex[rowOff + c] < 0) continue;
-      const x = (c * cellSize - camX) * zoom + shadowOffset;
-      ctx.fillRect(x, y, cellPx, cellPx);
+      const x = (c * cellSize - camX) * zoom;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + cellPx, y);
+      ctx.lineTo(x + cellPx + shadowOffset, y + shadowOffset);
+      ctx.lineTo(x + cellPx + shadowOffset, y + cellPx + shadowOffset);
+      ctx.lineTo(x + shadowOffset, y + cellPx + shadowOffset);
+      ctx.lineTo(x, y + cellPx);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
@@ -122,8 +130,8 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       ctx.save();
       const clusterAlpha = isDimmed ? 0.1 : 1.0;
       const fallbackAlpha = fallback ? (isSelected ? 0.5 : 0.16) : 1.0;
-      const baseAlpha = Math.min(clusterAlpha, fallbackAlpha);
-      ctx.globalAlpha = baseAlpha;
+      const swatchAlpha = Math.min(clusterAlpha, fallbackAlpha);
+      ctx.globalAlpha = swatchAlpha;
 
       if (font.clusterCssColor && cellPx >= 4) {
         const t = Math.max(0, Math.min(1, (cellPx - 12) / 32));
@@ -147,7 +155,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       }
 
       const fontSize = computeCellGlyphSize(cellPx, cellText);
-      ctx.globalAlpha = ready ? baseAlpha : baseAlpha * 0.16;
+      ctx.globalAlpha = ready ? fallbackAlpha : fallbackAlpha * 0.16;
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
       drawCenteredCanvasText(

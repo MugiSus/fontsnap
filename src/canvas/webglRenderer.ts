@@ -6,6 +6,11 @@ import {
   getClusterAbbrev,
   resolveDisplayText,
 } from '../components/specimenModel.ts';
+import {
+  MAP_FISHEYE_CUTOFF_R,
+  MAP_FISHEYE_K_SCALE,
+  MAP_FISHEYE_MAX_K,
+} from './fisheyeMath.ts';
 
 const BASE_TILE_PX = 128;
 const HIRES_TILE_PX = 256;
@@ -16,6 +21,16 @@ const HIRES_LAYER_PX = HIRES_TILE_PX * ATLAS_TILES_PER_SIDE; // 2048
 const HIRES_LAYERS = 4; // 4 * 64 = 256 high-res 256px slots (16 MB VRAM)
 const HIRES_THRESHOLD_PHYS_PX = 136;
 const RASTER_BUDGET_MS = 10.0;
+
+const STATIC_INSTANCE_FLOATS = 8;
+const STATIC_INSTANCE_STRIDE = STATIC_INSTANCE_FLOATS * 4;
+
+const GLSL_FISHEYE_K_SCALE = MAP_FISHEYE_K_SCALE.toFixed(4);
+const GLSL_FISHEYE_MAX_K = MAP_FISHEYE_MAX_K.toFixed(4);
+const GLSL_FISHEYE_CUTOFF_R = MAP_FISHEYE_CUTOFF_R.toFixed(4);
+const GLSL_FISHEYE_CUTOFF_R_SQ = (
+  MAP_FISHEYE_CUTOFF_R * MAP_FISHEYE_CUTOFF_R
+).toFixed(4);
 
 // Cluster badge atlas: 16x8 = 128 slots of 64x64 R8 tiles (512 KB VRAM)
 const BADGE_TILE_PX = 64;
@@ -50,6 +65,8 @@ uniform float uFisheyeStrength;
 uniform float uFisheyeRadiusPx;
 uniform float uFisheyeFalloff;
 uniform vec2 uFisheyeCenter;
+uniform float uFisheye2Strength;
+uniform vec2 uFisheye2Center;
 
 out vec2 vUv;
 out vec2 vGlyphUv;
@@ -62,30 +79,56 @@ out float vIsFallback;
 out float vCellPx;
 out float vGlyphPx;
 
-vec2 applyFisheye(vec2 pos, vec2 center, float radiusPx, float k, float falloff) {
-  if (k <= 0.0005 || radiusPx <= 1.0) return pos;
-  vec2 d = pos - center;
-  float r = length(d) / radiusPx;
-  float factor = 1.0 + k / pow(1.0 + r * r, falloff);
-  return center + d * factor;
+float evalFisheyeWeight(float r, float k, float falloff) {
+  if (k <= 0.0005 || r >= ${GLSL_FISHEYE_CUTOFF_R}) return 0.0;
+  float r2 = r * r;
+  float t = 1.0 - r2 / ${GLSL_FISHEYE_CUTOFF_R_SQ};
+  return (k / pow(1.0 + r2, falloff)) * t * t;
+}
+
+vec2 applyDualFisheye(
+  vec2 pos,
+  float radiusPx,
+  float k1,
+  vec2 c1,
+  float k2,
+  vec2 c2,
+  float falloff
+) {
+  float kCap = max(k1, k2);
+  if (kCap <= 0.0005 || radiusPx <= 1.0) return pos;
+  vec2 d1 = pos - c1;
+  vec2 d2 = pos - c2;
+  float r1 = length(d1) / radiusPx;
+  float r2 = length(d2) / radiusPx;
+  float w1 = evalFisheyeWeight(r1, k1, falloff);
+  float w2 = evalFisheyeWeight(r2, k2, falloff);
+  float wSum = w1 + w2;
+  if (wSum <= 0.00001) return pos;
+  float scale = max(w1, w2) / wSum;
+  return pos + scale * (d1 * w1 + d2 * w2);
 }
 
 void main() {
   float cellPx = uCellSize * uZoom;
-  float shadowOffset = (uShadowPass > 0.5)
+  bool isShadow = uShadowPass > 0.5;
+  float shadowOffset = isShadow
     ? (cellPx >= 16.0 ? 4.0 : max(1.0, floor(cellPx * 0.25)))
     : 0.0;
-  vec2 rawOrigin = (aGridPos * uCellSize - uCam) * uZoom + vec2(shadowOffset);
+  vec2 cellOrigin = (aGridPos * uCellSize - uCam) * uZoom;
+  vec2 rawOrigin = cellOrigin + vec2(shadowOffset);
 
-  float k = clamp(uFisheyeStrength * 1.65, 0.0, 2.05);
-  float cullMargin = (k > 0.001) ? max(uResolution.x, uResolution.y) * 0.35 : 0.0;
+  float k1 = clamp(uFisheyeStrength * ${GLSL_FISHEYE_K_SCALE}, 0.0, ${GLSL_FISHEYE_MAX_K});
+  float k2 = clamp(uFisheye2Strength * ${GLSL_FISHEYE_K_SCALE}, 0.0, ${GLSL_FISHEYE_MAX_K});
+  bool hasFisheye = k1 > 0.001 || k2 > 0.001;
+  float cullMargin = hasFisheye ? max(uResolution.x, uResolution.y) * 0.35 : 0.0;
 
   // Frustum culling in vertex shader
   if (
-    rawOrigin.x + cellPx < -cullMargin ||
-    rawOrigin.y + cellPx < -cullMargin ||
-    rawOrigin.x > uResolution.x + cullMargin ||
-    rawOrigin.y > uResolution.y + cullMargin
+    cellOrigin.x + cellPx + shadowOffset < -cullMargin ||
+    cellOrigin.y + cellPx + shadowOffset < -cullMargin ||
+    cellOrigin.x > uResolution.x + cullMargin ||
+    cellOrigin.y > uResolution.y + cullMargin
   ) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vUv = vec2(0.0);
@@ -101,34 +144,64 @@ void main() {
     return;
   }
 
+  bool isFrontTopRight = isShadow && aQuadPos.x > 1.5;
+  bool isFrontBottomLeft = isShadow && aQuadPos.y > 1.5;
+
   vec2 screenPos;
   vec2 glyphUv;
   float effCellPx;
   float glyphBoxPx;
-  if (k > 0.001) {
-    vec2 center = uFisheyeCenter;
+  if (hasFisheye) {
     float radiusPx = max(uFisheyeRadiusPx, 1.0);
-    vec2 flatPos = rawOrigin + aQuadPos * cellPx;
-    screenPos = applyFisheye(flatPos, center, radiusPx, k, uFisheyeFalloff);
+    vec2 flatPos = isFrontTopRight
+      ? cellOrigin + vec2(cellPx, 0.0)
+      : (isFrontBottomLeft
+        ? cellOrigin + vec2(0.0, cellPx)
+        : rawOrigin + aQuadPos * cellPx);
+    screenPos = applyDualFisheye(
+      flatPos,
+      radiusPx,
+      k1,
+      uFisheyeCenter,
+      k2,
+      uFisheye2Center,
+      uFisheyeFalloff
+    );
 
-    // Compute warped cell center and tightest isotropic inscribed square so glyphs stay 100% unwarped
-    vec2 cellCenter = rawOrigin + vec2(cellPx * 0.5);
-    float halfCell = cellPx * 0.5;
-    vec2 warpedCenter = applyFisheye(cellCenter, center, radiusPx, k, uFisheyeFalloff);
-    vec2 wL = applyFisheye(cellCenter - vec2(halfCell, 0.0), center, radiusPx, k, uFisheyeFalloff);
-    vec2 wR = applyFisheye(cellCenter + vec2(halfCell, 0.0), center, radiusPx, k, uFisheyeFalloff);
-    vec2 wT = applyFisheye(cellCenter - vec2(0.0, halfCell), center, radiusPx, k, uFisheyeFalloff);
-    vec2 wB = applyFisheye(cellCenter + vec2(0.0, halfCell), center, radiusPx, k, uFisheyeFalloff);
-    float spanX = length(wR - wL);
-    float spanY = length(wB - wT);
-    effCellPx = max(spanX, spanY);
-    glyphBoxPx = max(4.0, min(spanX, spanY));
-    glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
+    if (isShadow) {
+      effCellPx = cellPx;
+      glyphBoxPx = cellPx;
+      glyphUv = vec2(0.0);
+    } else {
+      // Compute warped cell center and tightest isotropic inscribed square so glyphs stay 100% unwarped
+      vec2 cellCenter = rawOrigin + vec2(cellPx * 0.5);
+      float halfCell = cellPx * 0.5;
+      vec2 warpedCenter = applyDualFisheye(cellCenter, radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, uFisheyeFalloff);
+      vec2 wL = applyDualFisheye(cellCenter - vec2(halfCell, 0.0), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, uFisheyeFalloff);
+      vec2 wR = applyDualFisheye(cellCenter + vec2(halfCell, 0.0), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, uFisheyeFalloff);
+      vec2 wT = applyDualFisheye(cellCenter - vec2(0.0, halfCell), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, uFisheyeFalloff);
+      vec2 wB = applyDualFisheye(cellCenter + vec2(0.0, halfCell), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, uFisheyeFalloff);
+      float spanX = length(wR - wL);
+      float spanY = length(wB - wT);
+      effCellPx = max(spanX, spanY);
+      glyphBoxPx = max(4.0, min(spanX, spanY));
+      glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
+    }
   } else {
     // Snap cell boundaries to physical device pixels to eliminate seams
     vec2 p0 = floor(rawOrigin * uDpr + 0.5) / uDpr;
     vec2 p1 = floor((rawOrigin + vec2(cellPx)) * uDpr + 0.5) / uDpr;
-    screenPos = mix(p0, p1, aQuadPos);
+    if (isFrontTopRight) {
+      vec2 f0 = floor(cellOrigin * uDpr + 0.5) / uDpr;
+      vec2 f1 = floor((cellOrigin + vec2(cellPx)) * uDpr + 0.5) / uDpr;
+      screenPos = vec2(f1.x, f0.y);
+    } else if (isFrontBottomLeft) {
+      vec2 f0 = floor(cellOrigin * uDpr + 0.5) / uDpr;
+      vec2 f1 = floor((cellOrigin + vec2(cellPx)) * uDpr + 0.5) / uDpr;
+      screenPos = vec2(f0.x, f1.y);
+    } else {
+      screenPos = mix(p0, p1, aQuadPos);
+    }
     effCellPx = p1.x - p0.x;
     glyphBoxPx = effCellPx;
     glyphUv = aQuadPos;
@@ -169,6 +242,7 @@ uniform float uTilesPerLayer;
 uniform float uBaseTilePx;
 uniform float uHiResTilePx;
 uniform float uFisheyeStrength;
+uniform float uFisheye2Strength;
 
 in vec2 vUv;
 in vec2 vGlyphUv;
@@ -223,42 +297,43 @@ void main() {
   bool isSelected = abs(vFontIndex - uSelectedIndex) < 0.5;
   bool isHovered = !isSelected && abs(vFontIndex - uHoveredIndex) < 0.5;
   bool isFallback = vIsFallback > 0.5;
+  bool hasActiveCluster = uSelectedClusterId >= 0.0;
   bool isDimmed =
     !isSelected &&
-    uSelectedClusterId >= 0.0 &&
+    hasActiveCluster &&
     abs(vClusterId - uSelectedClusterId) >= 0.5;
   float clusterOpacity = isDimmed ? 0.1 : 1.0;
   float fallbackOpacity = isFallback ? (isSelected ? 0.5 : 0.16) : 1.0;
-  float contentOpacity = min(clusterOpacity, fallbackOpacity);
+  float swatchOpacity = min(clusterOpacity, fallbackOpacity);
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
   vec3 borderColor = vec3(0.6902);
 
   // Crisp 1px borders: right & bottom on every cell, plus left/top wherever there is no adjacent cell
+  float dprSafe = max(uDpr, 1.0);
   vec2 localPx = vUv * vCellPx;
-  float borderWidth = 1.0;
+  vec2 localPhys = localPx * dprSafe;
+  float cellPhys = vCellPx * dprSafe;
+  float phys1 = max(1.0, floor(1.0 * dprSafe + 0.5));
   int flags = int(vBorderFlags + 0.5);
   bool drawLeft = (flags & 1) != 0;
   bool drawTop = (flags & 2) != 0;
 
   float fisheyeBorderMask = 0.0;
   bool onBorder = false;
-  if (uFisheyeStrength > 0.001) {
+  if (uFisheyeStrength > 0.001 || uFisheye2Strength > 0.001) {
     vec2 fw = max(fwidth(vUv), vec2(1e-5));
-    float distRight = (1.0 - vUv.x) / fw.x;
-    float distBottom = (1.0 - vUv.y) / fw.y;
-    float minEdgePx = min(distRight, distBottom);
+    float minEdgePx = min((1.0 - vUv.x) / fw.x, (1.0 - vUv.y) / fw.y);
     if (drawLeft) minEdgePx = min(minEdgePx, vUv.x / fw.x);
     if (drawTop) minEdgePx = min(minEdgePx, vUv.y / fw.y);
-    float targetPx = max(1.0, uDpr);
-    fisheyeBorderMask = 1.0 - smoothstep(targetPx - 0.5, targetPx + 0.5, minEdgePx);
+    fisheyeBorderMask = 1.0 - smoothstep(phys1 - 0.5, phys1 + 0.5, minEdgePx);
   } else {
     onBorder =
-      localPx.x >= vCellPx - borderWidth ||
-      localPx.y >= vCellPx - borderWidth ||
-      (drawLeft && localPx.x < borderWidth) ||
-      (drawTop && localPx.y < borderWidth);
+      localPhys.x >= cellPhys - phys1 ||
+      localPhys.y >= cellPhys - phys1 ||
+      (drawLeft && localPhys.x < phys1) ||
+      (drawTop && localPhys.y < phys1);
   }
 
   // Crisp 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
@@ -282,8 +357,9 @@ void main() {
 
   // Bold solid AHC cluster color square at top-left corner with white Libertinus Sans 2-letter badge.
   // Stays a modest 25% across normal zoom (44px..128px, capped at 32px), and only rises to 50% on deep zoom-out (< 44px).
-  float swatchLeft = (!isSelected && drawLeft) ? borderWidth : 0.0;
-  float swatchTop = (!isSelected && drawTop) ? borderWidth : 0.0;
+  float borderCss = phys1 / dprSafe;
+  float swatchLeft = (!isSelected && drawLeft) ? borderCss : 0.0;
+  float swatchTop = (!isSelected && drawTop) ? borderCss : 0.0;
   float swatchRatio = mix(0.50, 0.25, smoothstep(12.0, 44.0, vCellPx));
   float swatchSize = (vCellPx >= 4.0)
     ? clamp(vCellPx * swatchRatio, 2.0, 32.0)
@@ -296,7 +372,7 @@ void main() {
     localPx.y >= swatchTop &&
     localPx.y < swatchTop + swatchSize
   ) {
-    vec3 swatchColor = mix(bg, vClusterColor, contentOpacity);
+    vec3 swatchColor = mix(bg, vClusterColor, swatchOpacity);
     if (swatchSize >= 16.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
       vec2 badgeUv = (localPx - vec2(swatchLeft, swatchTop)) / swatchSize;
       float cid = floor(vClusterId + 0.5);
@@ -338,7 +414,7 @@ void main() {
     }
   }
 
-  vec3 finalColor = mix(cellBg, fg, alpha * contentOpacity);
+  vec3 finalColor = mix(cellBg, fg, alpha * fallbackOpacity);
   if (!isSelected && fisheyeBorderMask > 0.004) {
     finalColor = mix(finalColor, borderColor, fisheyeBorderMask);
   }
@@ -363,6 +439,9 @@ export interface WebGLRenderState {
   fisheyeFalloff?: number;
   fisheyeCenterX?: number;
   fisheyeCenterY?: number;
+  fisheye2Strength?: number;
+  fisheye2CenterX?: number;
+  fisheye2CenterY?: number;
 }
 
 function compileShader(
@@ -467,7 +546,10 @@ export class WebGLFontMapRenderer {
   private readonly uFisheyeRadiusPx: WebGLUniformLocation | null;
   private readonly uFisheyeFalloff: WebGLUniformLocation | null;
   private readonly uFisheyeCenter: WebGLUniformLocation | null;
+  private readonly uFisheye2Strength: WebGLUniformLocation | null;
+  private readonly uFisheye2Center: WebGLUniformLocation | null;
   private readonly quadVertexCount: number;
+  private readonly shadowVertexCount: number;
 
   // Reusable single offscreen rasterizers
   private readonly baseCtx: CanvasRenderingContext2D;
@@ -541,6 +623,14 @@ export class WebGLFontMapRenderer {
       'uFisheyeFalloff',
     );
     this.uFisheyeCenter = gl.getUniformLocation(this.program, 'uFisheyeCenter');
+    this.uFisheye2Strength = gl.getUniformLocation(
+      this.program,
+      'uFisheye2Strength',
+    );
+    this.uFisheye2Center = gl.getUniformLocation(
+      this.program,
+      'uFisheye2Center',
+    );
 
     gl.bindVertexArray(this.vao);
 
@@ -557,6 +647,11 @@ export class WebGLFontMapRenderer {
       }
     }
     this.quadVertexCount = verts.length / 2;
+    // Append 2 triangles for extruded prism shadow corners in Pass 1:
+    // (2, 0) maps to front top-right corner; (0, 2) maps to front bottom-left corner.
+    verts.push(2, 0, 1, 0, 0, 0);
+    verts.push(0, 2, 0, 0, 0, 1);
+    this.shadowVertexCount = verts.length / 2;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
@@ -566,15 +661,15 @@ export class WebGLFontMapRenderer {
     // Static per-instance stride = 8 floats (32 bytes): [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b]
     gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 0);
     gl.vertexAttribDivisor(1, 1);
 
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 32, 8);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 8);
     gl.vertexAttribDivisor(2, 1);
 
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 32, 20);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 20);
     gl.vertexAttribDivisor(3, 1);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
@@ -641,7 +736,7 @@ export class WebGLFontMapRenderer {
     const count = fonts.length;
     this.fontCount = count;
 
-    const instanceData = new Float32Array(count * 8);
+    const instanceData = new Float32Array(count * STATIC_INSTANCE_FLOATS);
     for (let i = 0; i < count; i++) {
       const f = fonts[i];
       const col = f.gridX;
@@ -661,7 +756,7 @@ export class WebGLFontMapRenderer {
       const borderFlags = (hasLeftNeighbor ? 0 : 1) | (hasTopNeighbor ? 0 : 2);
       const color = f.clusterColor ?? [0, 0, 0];
 
-      const off = i * 8;
+      const off = i * STATIC_INSTANCE_FLOATS;
       instanceData[off] = col;
       instanceData[off + 1] = row;
       instanceData[off + 2] = i;
@@ -1071,13 +1166,19 @@ export class WebGLFontMapRenderer {
       state.fisheyeCenterX ?? state.widthCss * 0.5,
       state.fisheyeCenterY ?? state.heightCss * 0.5,
     );
+    gl.uniform1f(this.uFisheye2Strength, state.fisheye2Strength ?? 0.0);
+    gl.uniform2f(
+      this.uFisheye2Center,
+      state.fisheye2CenterX ?? state.widthCss * 0.5,
+      state.fisheye2CenterY ?? state.heightCss * 0.5,
+    );
 
-    // Pass 1: solid +4px bottom-right hard shadow in border color (#D8D8D8)
+    // Pass 1: extruded prism bottom-right hard shadow in border color (#B0B0B0)
     gl.uniform1f(this.uShadowPass, 1.0);
     gl.drawArraysInstanced(
       gl.TRIANGLES,
       0,
-      this.quadVertexCount,
+      this.shadowVertexCount,
       this.fontCount,
     );
 

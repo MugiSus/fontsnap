@@ -60,7 +60,7 @@ export function App() {
   const explorer = createFontExplorerState();
   const [hoveredFont, setHoveredFont] = createSignal<FontVariant | null>(null);
   const [activeHistoryIdx, setActiveHistoryIdx] = createSignal(0);
-  const [fisheyeEnabled, setFisheyeEnabled] = createSignal(false);
+  const [fisheyeEnabled, setFisheyeEnabled] = createSignal(true);
 
   let weightGroupRef: HTMLDivElement | undefined = undefined;
   let historyListRef: HTMLDivElement | undefined = undefined;
@@ -236,16 +236,16 @@ export function App() {
             type='button'
             aria-pressed={fisheyeEnabled()}
             aria-label='Toggle fisheye lens'
-            title='Fisheye lens'
+            title='Fisheye'
             class={
               fisheyeEnabled()
-                ? 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-black p-0 font-inter text-xs font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:h-8 md:w-auto md:gap-1.5 md:px-2.5'
-                : 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-white p-0 font-inter text-xs font-medium text-black hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:h-8 md:w-auto md:gap-1.5 md:px-2.5'
+                ? 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-black p-0 font-inter text-xs font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 lg:w-auto lg:gap-1.5 lg:px-2.5'
+                : 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-white p-0 font-inter text-xs font-medium text-black hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 lg:w-auto lg:gap-1.5 lg:px-2.5'
             }
             onClick={() => setFisheyeEnabled((v) => !v)}
           >
             <FisheyeIcon />
-            <span class='hidden md:inline'>Fisheye</span>
+            <span class='hidden lg:inline'>Fisheye</span>
           </button>
         </div>
       </header>

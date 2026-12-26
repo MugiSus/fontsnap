@@ -1,11 +1,10 @@
 import { WheelGestureClassifier } from './wheelGesture.ts';
-import { MAP_FISHEYE_FALLOFF, unwarpFisheyePoint } from './fisheyeMath.ts';
+import { MAP_FISHEYE_FALLOFF, unwarpDualFisheyePoint } from './fisheyeMath.ts';
 
 export const BASE_CELL_SIZE = 96;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4.0;
 const DRAG_THRESHOLD_PX = 4;
-const WHEEL_NAV_END_MS = 160;
 
 export interface GridCoord {
   col: number;
@@ -22,6 +21,9 @@ export interface FisheyeHitState {
   strength: number;
   centerX: number;
   centerY: number;
+  strength2?: number;
+  center2X?: number;
+  center2Y?: number;
 }
 
 export interface MapCameraCallbacks {
@@ -35,17 +37,18 @@ export interface MapCameraCallbacks {
   onTapCell: (cell: GridCoord | null) => void;
 }
 
-type NavigationMode = 'idle' | 'drag' | 'pinch' | 'wheel';
+type NavigationMode = 'idle' | 'drag' | 'pinch';
 
 /**
  * Single Source of Truth for map camera coordinates, pointer/touch/wheel
- * gestures, and the unified viewport-navigation lifecycle.
+ * gestures, and the viewport-navigation lifecycle.
  *
- * Invariant:
- *   Whenever `isNavigating` is true (drag pan, 2-finger pinch/pan, wheel pan,
- *   or wheel zoom), the center crosshair is visible and the viewport center cell
- *   is live-hovered; the moment navigation ends, the crosshair hides and the
- *   viewport center cell is committed as the selection.
+ * Touch vs Mouse separation:
+ * - Touch gestures (1-finger drag, 2-finger pinch/pan) have no cursor hover,
+ *   so they show the center crosshair, live-hover the viewport center cell,
+ *   and commit that center cell as the selection when navigation ends.
+ * - Mouse drag and wheel pan/zoom keep the current selection untouched and
+ *   hide the crosshair; hover tracks the pointer naturally.
  */
 export class MapCameraController {
   private readonly cb: MapCameraCallbacks;
@@ -58,12 +61,15 @@ export class MapCameraController {
   private prevGridRows = 0;
   private hasInitialized = false;
 
-  // Unified navigation state
+  // Navigation state
   private mode: NavigationMode = 'idle';
-  private wheelEndTimer: ReturnType<typeof setTimeout> | null = null;
+  private crosshairActive = false;
 
   // Pointer tracking
-  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private readonly activePointers = new Map<
+    number,
+    { x: number; y: number; isTouch: boolean }
+  >();
   private pendingTap = false;
   private dragStartX = 0;
   private dragStartY = 0;
@@ -89,7 +95,7 @@ export class MapCameraController {
   }
 
   isNavigating(): boolean {
-    return this.mode !== 'idle';
+    return this.crosshairActive;
   }
 
   fitToGrid(): void {
@@ -219,18 +225,22 @@ export class MapCameraController {
     const rawSy = clientY - rect.top;
     const fisheye = this.cb.getFisheyeState?.();
     const strength = fisheye?.strength ?? 0;
+    const strength2 = fisheye?.strength2 ?? 0;
     const { x: sx, y: sy } =
-      strength > 0.001
-        ? unwarpFisheyePoint(
+      strength > 0.001 || strength2 > 0.001
+        ? unwarpDualFisheyePoint(
             rawSx,
             rawSy,
             rect.width,
             rect.height,
             BASE_CELL_SIZE * this.zoom,
             strength,
-            MAP_FISHEYE_FALLOFF,
             fisheye?.centerX ?? rect.width * 0.5,
             fisheye?.centerY ?? rect.height * 0.5,
+            strength2,
+            fisheye?.center2X ?? rect.width * 0.5,
+            fisheye?.center2Y ?? rect.height * 0.5,
+            MAP_FISHEYE_FALLOFF,
           )
         : { x: rawSx, y: rawSy };
     const wx = this.camX + sx / this.zoom;
@@ -261,42 +271,49 @@ export class MapCameraController {
     return { col, row };
   }
 
-  private clearWheelTimer(): void {
-    if (this.wheelEndTimer !== null) {
-      clearTimeout(this.wheelEndTimer);
-      this.wheelEndTimer = null;
+  private hasActiveTouchPointer(): boolean {
+    for (const pt of this.activePointers.values()) {
+      if (pt.isTouch) return true;
     }
+    return false;
   }
 
   /**
-   * Enters or refreshes active viewport navigation.
-   * Always pairs crosshair visibility with live center-cell hovering.
+   * Enters or refreshes active pointer navigation.
+   * Only touch navigation activates the center crosshair and center-cell hover;
+   * mouse drag keeps the grabbed cell hovered while panning without hijacking selection.
    */
   private enterOrUpdateNavigation(
     nextMode: Exclude<NavigationMode, 'idle'>,
+    useCrosshair: boolean,
   ): void {
-    const wasIdle = this.mode === 'idle';
     this.mode = nextMode;
-    if (wasIdle) {
-      this.cb.onNavigatingChange(true);
+    if (useCrosshair !== this.crosshairActive) {
+      this.crosshairActive = useCrosshair;
+      this.cb.onNavigatingChange(useCrosshair);
     }
-    this.cb.onHoverCellChange(this.getViewportCenterCell());
+    if (useCrosshair) {
+      this.cb.onHoverCellChange(this.getViewportCenterCell());
+    }
     this.cb.onRenderNeeded();
   }
 
   /**
-   * Ends active viewport navigation.
-   * Always hides crosshair and commits the viewport center cell as selection.
+   * Ends active pointer navigation.
+   * Commits the viewport center cell only when ending a touch-crosshair gesture.
    */
   private endNavigation(commitCenter: boolean): void {
-    this.clearWheelTimer();
-    if (this.mode === 'idle') return;
+    if (this.mode === 'idle' && !this.crosshairActive) return;
+    const wasCrosshair = this.crosshairActive;
     this.mode = 'idle';
-    this.cb.onNavigatingChange(false);
-    const center = this.getViewportCenterCell();
-    this.cb.onHoverCellChange(center);
-    if (commitCenter) {
-      this.cb.onCommitCenterCell(center);
+    if (wasCrosshair) {
+      this.crosshairActive = false;
+      this.cb.onNavigatingChange(false);
+      const center = this.getViewportCenterCell();
+      if (commitCenter) {
+        this.cb.onCommitCenterCell(center);
+      }
+      this.cb.onHoverCellChange(null);
     }
     this.cb.onRenderNeeded();
   }
@@ -340,25 +357,35 @@ export class MapCameraController {
   handlePointerDown(e: PointerEvent): void {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    this.activePointers.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+      isTouch: e.pointerType === 'touch',
+    });
 
     if (this.activePointers.size >= 2) {
       this.pendingTap = false;
-      this.clearWheelTimer();
       this.anchorPinch();
-      this.enterOrUpdateNavigation('pinch');
+      this.enterOrUpdateNavigation('pinch', this.hasActiveTouchPointer());
       return;
     }
 
     if (this.activePointers.size === 1) {
       this.pendingTap = true;
       this.anchorDrag(e.clientX, e.clientY);
+      if (e.pointerType !== 'touch') {
+        this.cb.onHoverCellChange(this.screenToCell(e.clientX, e.clientY));
+      }
     }
   }
 
   handlePointerMove(e: PointerEvent): void {
     if (this.activePointers.has(e.pointerId)) {
-      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.activePointers.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        isTouch: e.pointerType === 'touch',
+      });
     }
 
     // Active 2-finger pinch-zoom + simultaneous 2-finger pan
@@ -374,7 +401,7 @@ export class MapCameraController {
         );
         this.camX = this.pinchAnchorWorldX - metrics.midX / this.zoom;
         this.camY = this.pinchAnchorWorldY - metrics.midY / this.zoom;
-        this.enterOrUpdateNavigation('pinch');
+        this.enterOrUpdateNavigation('pinch', this.hasActiveTouchPointer());
       } else if (metrics && metrics.dist > 0) {
         this.anchorPinch();
       }
@@ -387,46 +414,73 @@ export class MapCameraController {
       const dy = e.clientY - this.dragStartY;
       if (this.pendingTap && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         this.pendingTap = false;
-        this.clearWheelTimer();
       }
       if (!this.pendingTap) {
         this.camX = this.dragCamStartX - dx / this.zoom;
         this.camY = this.dragCamStartY - dy / this.zoom;
-        this.enterOrUpdateNavigation('drag');
+        this.enterOrUpdateNavigation('drag', this.hasActiveTouchPointer());
       }
       return;
     }
 
-    // Idle mouse hover
-    if (this.mode === 'idle') {
+    // Idle mouse/pen hover (ignore synthetic hover from touch)
+    if (this.mode === 'idle' && e.pointerType !== 'touch') {
       this.cb.onHoverCellChange(this.screenToCell(e.clientX, e.clientY));
     }
   }
 
-  handlePointerUp(e: PointerEvent): void {
-    this.activePointers.delete(e.pointerId);
+  private isInsideCanvas(clientX: number, clientY: number): boolean {
+    const rect = this.cb.getCanvasRect();
+    return (
+      rect !== null &&
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
 
+  /**
+   * Re-anchors remaining active pointers after one pointer lifts or cancels,
+   * preserving seamless 2-finger pinch -> 1-finger pan handoff.
+   * Returns true if at least one pointer remains active.
+   */
+  private reanchorRemainingPointers(): boolean {
     if (this.activePointers.size >= 2) {
       this.anchorPinch();
-      this.enterOrUpdateNavigation('pinch');
-      return;
+      this.enterOrUpdateNavigation('pinch', this.hasActiveTouchPointer());
+      return true;
     }
 
     if (this.activePointers.size === 1) {
-      // Seamless handoff from 2-finger pinch to 1-finger pan while staying in navigation
       const remaining = Array.from(this.activePointers.values())[0];
       this.pinchStartDist = 0;
       this.pendingTap = false;
       this.anchorDrag(remaining.x, remaining.y);
-      this.enterOrUpdateNavigation('drag');
-      return;
+      this.enterOrUpdateNavigation('drag', this.hasActiveTouchPointer());
+      return true;
     }
+
+    return false;
+  }
+
+  handlePointerUp(e: PointerEvent): void {
+    this.activePointers.delete(e.pointerId);
+    if (this.reanchorRemainingPointers()) return;
 
     this.pinchStartDist = 0;
 
     if (this.mode === 'drag' || this.mode === 'pinch') {
       this.pendingTap = false;
+      const wasCrosshair = this.crosshairActive;
       this.endNavigation(true);
+      if (!wasCrosshair && e.pointerType !== 'touch') {
+        this.cb.onHoverCellChange(
+          this.isInsideCanvas(e.clientX, e.clientY)
+            ? this.screenToCell(e.clientX, e.clientY)
+            : null,
+        );
+      }
       return;
     }
 
@@ -439,21 +493,7 @@ export class MapCameraController {
 
   handlePointerCancel(e: PointerEvent): void {
     this.activePointers.delete(e.pointerId);
-
-    if (this.activePointers.size >= 2) {
-      this.anchorPinch();
-      this.enterOrUpdateNavigation('pinch');
-      return;
-    }
-
-    if (this.activePointers.size === 1) {
-      const remaining = Array.from(this.activePointers.values())[0];
-      this.pinchStartDist = 0;
-      this.pendingTap = false;
-      this.anchorDrag(remaining.x, remaining.y);
-      this.enterOrUpdateNavigation('drag');
-      return;
-    }
+    if (this.reanchorRemainingPointers()) return;
 
     this.pinchStartDist = 0;
     this.pendingTap = false;
@@ -472,6 +512,10 @@ export class MapCameraController {
     if (!rect) return;
     const action = this.wheelClassifier.classify(e, rect.height);
     if (!action) return;
+
+    if (this.crosshairActive) {
+      this.endNavigation(false);
+    }
 
     if (action.type === 'pan') {
       this.camX += action.dx / this.zoom;
@@ -492,16 +536,11 @@ export class MapCameraController {
       }
     }
 
-    this.enterOrUpdateNavigation('wheel');
-    this.clearWheelTimer();
-    this.wheelEndTimer = setTimeout(() => {
-      this.wheelEndTimer = null;
-      this.endNavigation(true);
-    }, WHEEL_NAV_END_MS);
+    this.cb.onHoverCellChange(this.screenToCell(e.clientX, e.clientY));
+    this.cb.onRenderNeeded();
   }
 
   dispose(): void {
-    this.clearWheelTimer();
     this.activePointers.clear();
   }
 }

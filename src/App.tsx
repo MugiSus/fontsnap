@@ -38,10 +38,29 @@ function DownloadIcon() {
   );
 }
 
+function FisheyeIcon() {
+  return (
+    <svg
+      class='block shrink-0'
+      width='15'
+      height='15'
+      viewBox='0 0 16 16'
+      fill='none'
+      stroke='currentColor'
+      stroke-width='1.5'
+      aria-hidden='true'
+    >
+      <circle cx='8' cy='8' r='6.25' />
+      <circle cx='8' cy='8' r='2.5' />
+    </svg>
+  );
+}
+
 export function App() {
   const explorer = createFontExplorerState();
   const [hoveredFont, setHoveredFont] = createSignal<FontVariant | null>(null);
   const [activeHistoryIdx, setActiveHistoryIdx] = createSignal(0);
+  const [fisheyeEnabled, setFisheyeEnabled] = createSignal(false);
 
   let weightGroupRef: HTMLDivElement | undefined = undefined;
   let historyListRef: HTMLDivElement | undefined = undefined;
@@ -176,41 +195,58 @@ export function App() {
             if (e.key === 'Enter') e.preventDefault();
           }}
         />
-        <div
-          ref={(el) => {
-            weightGroupRef = el;
-          }}
-          class='flex w-full shrink-0 items-center justify-between gap-1 border-t border-[#e5e5e5] px-3 py-1.5 md:w-auto md:justify-start md:gap-2 md:border-t-0 md:px-4 md:py-0'
-          role='radiogroup'
-          aria-label='Map weight selector'
-        >
-          <For each={WEIGHT_STEPS}>
-            {(weight, index) => {
-              const label =
-                WEIGHT_BUTTON_LABELS[weight] ?? String(weight / 100);
-              const isSelected = () => explorer.activeMapWeight() === weight;
-              return (
-                <button
-                  type='button'
-                  role='radio'
-                  data-weight-btn=''
-                  class={
-                    isSelected()
-                      ? 'flex size-7 items-center justify-center border-0 bg-black p-0 font-inter text-xs text-white tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
-                      : 'flex size-7 items-center justify-center border-0 bg-white p-0 font-inter text-xs text-black tabular-nums hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
-                  }
-                  style={{ 'font-weight': String(weight) }}
-                  tabIndex={isSelected() ? 0 : -1}
-                  aria-checked={isSelected()}
-                  title={`${WEIGHT_NAMES[weight] ?? weight} (${weight}) map`}
-                  onKeyDown={(e) => handleWeightKeyDown(e, index())}
-                  onClick={() => explorer.setActiveMapWeight(weight)}
-                >
-                  {label}
-                </button>
-              );
+        <div class='flex w-full shrink-0 items-center justify-between gap-0 border-t border-[#e5e5e5] px-3 py-1.5 md:w-auto md:justify-start md:gap-2 md:border-t-0 md:px-4 md:py-0'>
+          <div
+            ref={(el) => {
+              weightGroupRef = el;
             }}
-          </For>
+            class='contents'
+            role='radiogroup'
+            aria-label='Map weight selector'
+          >
+            <For each={WEIGHT_STEPS}>
+              {(weight, index) => {
+                const label =
+                  WEIGHT_BUTTON_LABELS[weight] ?? String(weight / 100);
+                const isSelected = () => explorer.activeMapWeight() === weight;
+                return (
+                  <button
+                    type='button'
+                    role='radio'
+                    data-weight-btn=''
+                    class={
+                      isSelected()
+                        ? 'flex size-7 shrink-0 items-center justify-center border-0 bg-black p-0 font-inter text-xs text-white tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
+                        : 'flex size-7 shrink-0 items-center justify-center border-0 bg-white p-0 font-inter text-xs text-black tabular-nums hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:size-8 md:text-sm'
+                    }
+                    style={{ 'font-weight': String(weight) }}
+                    tabIndex={isSelected() ? 0 : -1}
+                    aria-checked={isSelected()}
+                    title={`${WEIGHT_NAMES[weight] ?? weight} (${weight}) map`}
+                    onKeyDown={(e) => handleWeightKeyDown(e, index())}
+                    onClick={() => explorer.setActiveMapWeight(weight)}
+                  >
+                    {label}
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+          <button
+            type='button'
+            aria-pressed={fisheyeEnabled()}
+            aria-label='Toggle fisheye lens'
+            title='Fisheye lens'
+            class={
+              fisheyeEnabled()
+                ? 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-black p-0 font-inter text-xs font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:h-8 md:w-auto md:gap-1.5 md:px-2.5'
+                : 'flex size-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-white p-0 font-inter text-xs font-medium text-black hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black md:h-8 md:w-auto md:gap-1.5 md:px-2.5'
+            }
+            onClick={() => setFisheyeEnabled((v) => !v)}
+          >
+            <FisheyeIcon />
+            <span class='hidden md:inline'>Fisheye</span>
+          </button>
         </div>
       </header>
 
@@ -248,6 +284,7 @@ export function App() {
                   selectedSelection={explorer.selectedSelection()}
                   selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
+                  fisheyeEnabled={fisheyeEnabled()}
                   onSelectFont={explorer.selectFromMap}
                   onHoverFont={setHoveredFont}
                   onClearSelection={explorer.clearSelection}

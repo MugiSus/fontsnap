@@ -18,6 +18,12 @@ import {
   MapCameraController,
 } from '../canvas/mapCameraController.ts';
 import type { GridCoord } from '../canvas/mapCameraController.ts';
+import {
+  computeMapFisheyeRadiusPx,
+  MAP_FISHEYE_FALLOFF,
+  MAP_FISHEYE_K_SCALE,
+  MAP_FISHEYE_STRENGTH,
+} from '../canvas/fisheyeMath.ts';
 
 export interface FontMapCanvasProps {
   fonts: readonly FontVariant[];
@@ -29,6 +35,7 @@ export interface FontMapCanvasProps {
   selectedSelection: FontSelectionKey | null;
   selectedClusterId: number;
   focusRequest: FocusRequest | null;
+  fisheyeEnabled?: boolean;
   onSelectFont: (
     font: FontVariant,
     options?: { allowToggle?: boolean },
@@ -47,6 +54,9 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let currentMapWeight: WeightStep = 400;
   let hoveredFontIndex = -1;
   let isKeyboardFocus = false;
+  let currentFisheyeStrength = 0;
+  let targetFisheyeStrength = 0;
+  let lastFisheyeFrameMs = 0;
 
   const [isNavigating, setIsNavigating] = createSignal(false);
   const [liveAnnouncement, setLiveAnnouncement] = createSignal('');
@@ -279,6 +289,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   const camera = new MapCameraController({
     getCanvasRect: () => canvasRef?.getBoundingClientRect() ?? null,
     getGridSize: () => ({ cols: props.gridCols, rows: props.gridRows }),
+    getFisheyeStrength: () => currentFisheyeStrength,
     onRenderNeeded: scheduleRender,
     onNavigatingChange: setIsNavigating,
     onHoverCellChange: (cell) => {
@@ -391,6 +402,32 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (!needsRender || !canvasRef) return;
     needsRender = false;
 
+    const nowMs = performance.now();
+    const dtSec =
+      lastFisheyeFrameMs > 0
+        ? Math.min(0.05, (nowMs - lastFisheyeFrameMs) / 1000)
+        : 0.016;
+    lastFisheyeFrameMs = nowMs;
+
+    let fisheyeAnimating = false;
+    if (Math.abs(currentFisheyeStrength - targetFisheyeStrength) > 0.001) {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reducedMotion) {
+        currentFisheyeStrength = targetFisheyeStrength;
+      } else {
+        const rate = 1 - Math.exp(-14 * dtSec);
+        currentFisheyeStrength +=
+          (targetFisheyeStrength - currentFisheyeStrength) * rate;
+        if (Math.abs(currentFisheyeStrength - targetFisheyeStrength) <= 0.002) {
+          currentFisheyeStrength = targetFisheyeStrength;
+        } else {
+          fisheyeAnimating = true;
+        }
+      }
+    }
+
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const widthCss = canvasRef.width / dpr;
     const heightCss = canvasRef.height / dpr;
@@ -418,7 +455,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       isFallbackText(font, displayText, font.weight);
 
     if (webglRenderer) {
-      const physCellPx = BASE_CELL_SIZE * zoom * dpr;
+      const centerMag = 1 + currentFisheyeStrength * MAP_FISHEYE_K_SCALE;
+      const physCellPx = BASE_CELL_SIZE * zoom * dpr * centerMag;
       const hasMoreDirty = webglRenderer.uploadVisibleDirtyGlyphs(
         props.fonts,
         visibleIndices,
@@ -439,9 +477,16 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         selectedClusterId: activeHighlightClusterId,
         hoveredIndex: hoveredFontIndex,
         keyboardFocus: isKeyboardFocus,
+        fisheyeStrength: currentFisheyeStrength,
+        fisheyeRadiusPx: computeMapFisheyeRadiusPx(
+          BASE_CELL_SIZE * zoom,
+          widthCss,
+          heightCss,
+        ),
+        fisheyeFalloff: MAP_FISHEYE_FALLOFF,
       });
 
-      if (hasMoreDirty) {
+      if (hasMoreDirty || fisheyeAnimating) {
         scheduleRender();
       }
     } else if (fallbackCtx2D) {
@@ -545,6 +590,14 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       const target = props.fonts[idx];
       if (target) camera.centerOnCell(target.gridX, target.gridY);
     }
+  });
+
+  // Smoothly pop localized Dock-style fisheye lens forward only while panning
+  createEffect(() => {
+    const active = Boolean(props.fisheyeEnabled) && isNavigating();
+    targetFisheyeStrength = active ? MAP_FISHEYE_STRENGTH : 0;
+    lastFisheyeFrameMs = performance.now();
+    scheduleRender();
   });
 
   onMount(() => {

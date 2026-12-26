@@ -28,7 +28,7 @@ const BADGE_ATLAS_H = BADGE_TILE_PX * BADGE_ROWS; // 512
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
 
-// Unit quad vertices (TRIANGLE_STRIP): (0,0), (1,0), (0,1), (1,1)
+// Subdivided unit quad vertices (TRIANGLES): [0, 1]^2
 layout(location = 0) in vec2 aQuadPos;
 // Per-instance static: (gridX, gridY)
 layout(location = 1) in vec2 aGridPos;
@@ -46,8 +46,12 @@ uniform vec2 uCam;
 uniform float uZoom;
 uniform float uCellSize;
 uniform float uShadowPass;
+uniform float uFisheyeStrength;
+uniform float uFisheyeRadiusPx;
+uniform float uFisheyeFalloff;
 
 out vec2 vUv;
+out vec2 vGlyphUv;
 out float vFontIndex;
 out float vBorderFlags;
 out float vClusterId;
@@ -55,6 +59,15 @@ out vec3 vClusterColor;
 out float vHiResSlot;
 out float vIsFallback;
 out float vCellPx;
+out float vGlyphPx;
+
+vec2 applyFisheye(vec2 pos, vec2 center, float radiusPx, float k, float falloff) {
+  if (k <= 0.0005 || radiusPx <= 1.0) return pos;
+  vec2 d = pos - center;
+  float r = length(d) / radiusPx;
+  float factor = 1.0 + k / pow(1.0 + r * r, falloff);
+  return center + d * factor;
+}
 
 void main() {
   float cellPx = uCellSize * uZoom;
@@ -63,15 +76,19 @@ void main() {
     : 0.0;
   vec2 rawOrigin = (aGridPos * uCellSize - uCam) * uZoom + vec2(shadowOffset);
 
+  float k = clamp(uFisheyeStrength * 1.65, 0.0, 2.05);
+  float cullMargin = (k > 0.001) ? max(uResolution.x, uResolution.y) * 0.35 : 0.0;
+
   // Frustum culling in vertex shader
   if (
-    rawOrigin.x + cellPx < 0.0 ||
-    rawOrigin.y + cellPx < 0.0 ||
-    rawOrigin.x > uResolution.x ||
-    rawOrigin.y > uResolution.y
+    rawOrigin.x + cellPx < -cullMargin ||
+    rawOrigin.y + cellPx < -cullMargin ||
+    rawOrigin.x > uResolution.x + cullMargin ||
+    rawOrigin.y > uResolution.y + cullMargin
   ) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vUv = vec2(0.0);
+    vGlyphUv = vec2(0.0);
     vFontIndex = -1.0;
     vBorderFlags = 0.0;
     vClusterId = -1.0;
@@ -79,25 +96,57 @@ void main() {
     vHiResSlot = -1.0;
     vIsFallback = 0.0;
     vCellPx = 0.0;
+    vGlyphPx = 0.0;
     return;
   }
 
-  // Snap cell boundaries to physical device pixels to eliminate seams
-  vec2 p0 = floor(rawOrigin * uDpr + 0.5) / uDpr;
-  vec2 p1 = floor((rawOrigin + vec2(cellPx)) * uDpr + 0.5) / uDpr;
-  vec2 screenPos = mix(p0, p1, aQuadPos);
+  vec2 screenPos;
+  vec2 glyphUv;
+  float effCellPx;
+  float glyphBoxPx;
+  if (k > 0.001) {
+    vec2 center = uResolution * 0.5;
+    float radiusPx = max(uFisheyeRadiusPx, 1.0);
+    vec2 flatPos = rawOrigin + aQuadPos * cellPx;
+    screenPos = applyFisheye(flatPos, center, radiusPx, k, uFisheyeFalloff);
+
+    // Compute warped cell center and tightest isotropic inscribed square so glyphs stay 100% unwarped
+    vec2 cellCenter = rawOrigin + vec2(cellPx * 0.5);
+    float halfCell = cellPx * 0.5;
+    vec2 warpedCenter = applyFisheye(cellCenter, center, radiusPx, k, uFisheyeFalloff);
+    vec2 wL = applyFisheye(cellCenter - vec2(halfCell, 0.0), center, radiusPx, k, uFisheyeFalloff);
+    vec2 wR = applyFisheye(cellCenter + vec2(halfCell, 0.0), center, radiusPx, k, uFisheyeFalloff);
+    vec2 wT = applyFisheye(cellCenter - vec2(0.0, halfCell), center, radiusPx, k, uFisheyeFalloff);
+    vec2 wB = applyFisheye(cellCenter + vec2(0.0, halfCell), center, radiusPx, k, uFisheyeFalloff);
+    float spanX = length(wR - wL);
+    float spanY = length(wB - wT);
+    effCellPx = max(spanX, spanY);
+    glyphBoxPx = max(4.0, min(spanX, spanY));
+    glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
+  } else {
+    // Snap cell boundaries to physical device pixels to eliminate seams
+    vec2 p0 = floor(rawOrigin * uDpr + 0.5) / uDpr;
+    vec2 p1 = floor((rawOrigin + vec2(cellPx)) * uDpr + 0.5) / uDpr;
+    screenPos = mix(p0, p1, aQuadPos);
+    effCellPx = p1.x - p0.x;
+    glyphBoxPx = effCellPx;
+    glyphUv = aQuadPos;
+  }
+
   vec2 ndc = (screenPos / uResolution) * 2.0 - 1.0;
   ndc.y = -ndc.y;
 
   gl_Position = vec4(ndc, 0.0, 1.0);
   vUv = aQuadPos;
+  vGlyphUv = glyphUv;
   vFontIndex = aFontMeta.x;
   vBorderFlags = aFontMeta.y;
   vClusterId = aFontMeta.z;
   vClusterColor = aClusterColor;
   vHiResSlot = aDynamicMeta.x;
   vIsFallback = aDynamicMeta.y;
-  vCellPx = p1.x - p0.x;
+  vCellPx = effCellPx;
+  vGlyphPx = glyphBoxPx;
 }
 `;
 
@@ -118,8 +167,10 @@ uniform float uAtlasTilesPerSide;
 uniform float uTilesPerLayer;
 uniform float uBaseTilePx;
 uniform float uHiResTilePx;
+uniform float uFisheyeStrength;
 
 in vec2 vUv;
+in vec2 vGlyphUv;
 in float vFontIndex;
 in float vBorderFlags;
 in float vClusterId;
@@ -127,6 +178,7 @@ in vec3 vClusterColor;
 in float vHiResSlot;
 in float vIsFallback;
 in float vCellPx;
+in float vGlyphPx;
 
 out vec4 outColor;
 
@@ -189,11 +241,24 @@ void main() {
   bool drawLeft = (flags & 1) != 0;
   bool drawTop = (flags & 2) != 0;
 
-  bool onBorder =
-    localPx.x >= vCellPx - borderWidth ||
-    localPx.y >= vCellPx - borderWidth ||
-    (drawLeft && localPx.x < borderWidth) ||
-    (drawTop && localPx.y < borderWidth);
+  float fisheyeBorderMask = 0.0;
+  bool onBorder = false;
+  if (uFisheyeStrength > 0.001) {
+    vec2 fw = max(fwidth(vUv), vec2(1e-5));
+    float distRight = (1.0 - vUv.x) / fw.x;
+    float distBottom = (1.0 - vUv.y) / fw.y;
+    float minEdgePx = min(distRight, distBottom);
+    if (drawLeft) minEdgePx = min(minEdgePx, vUv.x / fw.x);
+    if (drawTop) minEdgePx = min(minEdgePx, vUv.y / fw.y);
+    float targetPx = max(1.0, uDpr);
+    fisheyeBorderMask = 1.0 - smoothstep(targetPx - 0.5, targetPx + 0.5, minEdgePx);
+  } else {
+    onBorder =
+      localPx.x >= vCellPx - borderWidth ||
+      localPx.y >= vCellPx - borderWidth ||
+      (drawLeft && localPx.x < borderWidth) ||
+      (drawTop && localPx.y < borderWidth);
+  }
 
   // Crisp 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
   if (isHovered && uKeyboardFocus > 0.5) {
@@ -244,28 +309,39 @@ void main() {
     cellBg = swatchColor;
   }
 
-  float physCellPx = vCellPx * max(uDpr, 1.0);
+  float physCellPx = vGlyphPx * max(uDpr, 1.0);
   float alpha = 0.0;
 
-  if (vHiResSlot >= 0.0 && physCellPx >= uBaseTilePx) {
-    alpha = sampleFromAtlas(
-      uHiResAtlas,
-      vUv,
-      vHiResSlot,
-      uHiResTilePx,
-      physCellPx
-    );
-  } else {
-    alpha = sampleFromAtlas(
-      uBaseAtlas,
-      vUv,
-      vFontIndex,
-      uBaseTilePx,
-      physCellPx
-    );
+  if (
+    vGlyphUv.x >= 0.0 &&
+    vGlyphUv.x <= 1.0 &&
+    vGlyphUv.y >= 0.0 &&
+    vGlyphUv.y <= 1.0
+  ) {
+    if (vHiResSlot >= 0.0 && physCellPx >= uBaseTilePx) {
+      alpha = sampleFromAtlas(
+        uHiResAtlas,
+        vGlyphUv,
+        vHiResSlot,
+        uHiResTilePx,
+        physCellPx
+      );
+    } else {
+      alpha = sampleFromAtlas(
+        uBaseAtlas,
+        vGlyphUv,
+        vFontIndex,
+        uBaseTilePx,
+        physCellPx
+      );
+    }
   }
 
-  outColor = vec4(mix(cellBg, fg, alpha * contentOpacity), 1.0);
+  vec3 finalColor = mix(cellBg, fg, alpha * contentOpacity);
+  if (!isSelected && fisheyeBorderMask > 0.004) {
+    finalColor = mix(finalColor, borderColor, fisheyeBorderMask);
+  }
+  outColor = vec4(finalColor, 1.0);
 }
 `;
 
@@ -281,6 +357,9 @@ export interface WebGLRenderState {
   selectedClusterId: number;
   hoveredIndex: number;
   keyboardFocus: boolean;
+  fisheyeStrength?: number;
+  fisheyeRadiusPx?: number;
+  fisheyeFalloff?: number;
 }
 
 function compileShader(
@@ -381,6 +460,10 @@ export class WebGLFontMapRenderer {
   private readonly uTilesPerLayer: WebGLUniformLocation | null;
   private readonly uBaseTilePx: WebGLUniformLocation | null;
   private readonly uHiResTilePx: WebGLUniformLocation | null;
+  private readonly uFisheyeStrength: WebGLUniformLocation | null;
+  private readonly uFisheyeRadiusPx: WebGLUniformLocation | null;
+  private readonly uFisheyeFalloff: WebGLUniformLocation | null;
+  private readonly quadVertexCount: number;
 
   // Reusable single offscreen rasterizers
   private readonly baseCtx: CanvasRenderingContext2D;
@@ -441,15 +524,37 @@ export class WebGLFontMapRenderer {
     this.uTilesPerLayer = gl.getUniformLocation(this.program, 'uTilesPerLayer');
     this.uBaseTilePx = gl.getUniformLocation(this.program, 'uBaseTilePx');
     this.uHiResTilePx = gl.getUniformLocation(this.program, 'uHiResTilePx');
+    this.uFisheyeStrength = gl.getUniformLocation(
+      this.program,
+      'uFisheyeStrength',
+    );
+    this.uFisheyeRadiusPx = gl.getUniformLocation(
+      this.program,
+      'uFisheyeRadiusPx',
+    );
+    this.uFisheyeFalloff = gl.getUniformLocation(
+      this.program,
+      'uFisheyeFalloff',
+    );
 
     gl.bindVertexArray(this.vao);
 
+    const subdiv = 6;
+    const verts: number[] = [];
+    for (let y = 0; y < subdiv; y++) {
+      const v0 = y / subdiv;
+      const v1 = (y + 1) / subdiv;
+      for (let x = 0; x < subdiv; x++) {
+        const u0 = x / subdiv;
+        const u1 = (x + 1) / subdiv;
+        verts.push(u0, v0, u1, v0, u0, v1);
+        verts.push(u1, v0, u1, v1, u0, v1);
+      }
+    }
+    this.quadVertexCount = verts.length / 2;
+
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
-      gl.STATIC_DRAW,
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
@@ -953,14 +1058,27 @@ export class WebGLFontMapRenderer {
     gl.uniform1f(this.uTilesPerLayer, TILES_PER_LAYER);
     gl.uniform1f(this.uBaseTilePx, BASE_TILE_PX);
     gl.uniform1f(this.uHiResTilePx, HIRES_TILE_PX);
+    gl.uniform1f(this.uFisheyeStrength, state.fisheyeStrength ?? 0.0);
+    gl.uniform1f(this.uFisheyeRadiusPx, state.fisheyeRadiusPx ?? 180.0);
+    gl.uniform1f(this.uFisheyeFalloff, state.fisheyeFalloff ?? 1.85);
 
     // Pass 1: solid +4px bottom-right hard shadow in border color (#D8D8D8)
     gl.uniform1f(this.uShadowPass, 1.0);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.fontCount);
+    gl.drawArraysInstanced(
+      gl.TRIANGLES,
+      0,
+      this.quadVertexCount,
+      this.fontCount,
+    );
 
     // Pass 2: zero-gap cells on top (naturally occludes all interior shadow overlaps)
     gl.uniform1f(this.uShadowPass, 0.0);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.fontCount);
+    gl.drawArraysInstanced(
+      gl.TRIANGLES,
+      0,
+      this.quadVertexCount,
+      this.fontCount,
+    );
 
     gl.bindVertexArray(null);
   }

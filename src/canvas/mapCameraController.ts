@@ -1,4 +1,5 @@
 import { WheelGestureClassifier } from './wheelGesture.ts';
+import { unwarpFisheyePoint } from './fisheyeMath.ts';
 
 export const BASE_CELL_SIZE = 96;
 const MIN_ZOOM = 0.1;
@@ -20,6 +21,7 @@ export interface CameraSnapshot {
 export interface MapCameraCallbacks {
   getCanvasRect: () => DOMRect | null;
   getGridSize: () => { cols: number; rows: number };
+  getFisheyeStrength?: () => number;
   onRenderNeeded: () => void;
   onNavigatingChange: (navigating: boolean) => void;
   onHoverCellChange: (cell: GridCoord | null) => void;
@@ -207,8 +209,20 @@ export class MapCameraController {
     const rect = this.cb.getCanvasRect();
     const { cols, rows } = this.cb.getGridSize();
     if (!rect || cols === 0 || rows === 0) return null;
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    const rawSx = clientX - rect.left;
+    const rawSy = clientY - rect.top;
+    const strength = this.cb.getFisheyeStrength?.() ?? 0;
+    const { x: sx, y: sy } =
+      strength > 0.001
+        ? unwarpFisheyePoint(
+            rawSx,
+            rawSy,
+            rect.width,
+            rect.height,
+            BASE_CELL_SIZE * this.zoom,
+            strength,
+          )
+        : { x: rawSx, y: rawSy };
     const wx = this.camX + sx / this.zoom;
     const wy = this.camY + sy / this.zoom;
     const col = Math.floor(wx / BASE_CELL_SIZE);

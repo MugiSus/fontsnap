@@ -35,7 +35,7 @@ const ASPECT_PRESETS: readonly AspectPreset[] = [
   { id: '9:16', label: '9:16', hdWidth: 1080, hdHeight: 1920 },
 ];
 
-type ResolutionTier = '1080p' | '4k';
+type ResolutionTier = '1080p' | '2160p';
 type RecordMode = 'frame' | 'realtime';
 
 const BITRATE_PRESETS = [
@@ -164,7 +164,7 @@ export function PromoStudio() {
   const activePreset = createMemo(() => {
     const base =
       ASPECT_PRESETS.find((p) => p.id === aspectId()) ?? ASPECT_PRESETS[0];
-    const scale = resolutionTier() === '4k' ? 2 : 1;
+    const scale = resolutionTier() === '2160p' ? 2 : 1;
     return {
       ...base,
       width: base.hdWidth * scale,
@@ -715,7 +715,7 @@ export function PromoStudio() {
               each={
                 [
                   { id: '1080p', label: '1080p' },
-                  { id: '4k', label: '4K' },
+                  { id: '2160p', label: '2160p' },
                 ] as const
               }
             >

@@ -72,6 +72,8 @@ export function unwarpFisheyePoint(
   cellPx: number,
   strength: number,
   falloff = MAP_FISHEYE_FALLOFF,
+  centerX = widthCss * 0.5,
+  centerY = heightCss * 0.5,
 ): { x: number; y: number } {
   const k = Math.max(0, Math.min(2.05, strength * MAP_FISHEYE_K_SCALE));
   const radiusPx = computeMapFisheyeRadiusPx(cellPx, widthCss, heightCss);
@@ -79,10 +81,8 @@ export function unwarpFisheyePoint(
     return { x: sx, y: sy };
   }
 
-  const cx = widthCss * 0.5;
-  const cy = heightCss * 0.5;
-  const dx = sx - cx;
-  const dy = sy - cy;
+  const dx = sx - centerX;
+  const dy = sy - centerY;
   const distPx = Math.hypot(dx, dy);
   if (distPx < 1e-4) {
     return { x: sx, y: sy };
@@ -92,7 +92,7 @@ export function unwarpFisheyePoint(
   const r = inverseFisheyeRadius(rw, k, falloff);
   const scale = (r * radiusPx) / distPx;
   return {
-    x: cx + dx * scale,
-    y: cy + dy * scale,
+    x: centerX + dx * scale,
+    y: centerY + dy * scale,
   };
 }

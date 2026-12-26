@@ -55,7 +55,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let hoveredFontIndex = -1;
   let isKeyboardFocus = false;
   let currentFisheyeStrength = 0;
-  let targetFisheyeStrength = 0;
+  let currentFisheyeCenterX = 0;
+  let currentFisheyeCenterY = 0;
+  let lastLensWorldX = 0;
+  let lastLensWorldY = 0;
+  let hasLensWorldAnchor = false;
+  let lastFisheyeTargetKey = 'none';
+  let fisheyeCenterSettled = true;
   let lastFisheyeFrameMs = 0;
 
   const [isNavigating, setIsNavigating] = createSignal(false);
@@ -289,7 +295,11 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   const camera = new MapCameraController({
     getCanvasRect: () => canvasRef?.getBoundingClientRect() ?? null,
     getGridSize: () => ({ cols: props.gridCols, rows: props.gridRows }),
-    getFisheyeStrength: () => currentFisheyeStrength,
+    getFisheyeState: () => ({
+      strength: currentFisheyeStrength,
+      centerX: currentFisheyeCenterX,
+      centerY: currentFisheyeCenterY,
+    }),
     onRenderNeeded: scheduleRender,
     onNavigatingChange: setIsNavigating,
     onHoverCellChange: (cell) => {
@@ -402,32 +412,6 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (!needsRender || !canvasRef) return;
     needsRender = false;
 
-    const nowMs = performance.now();
-    const dtSec =
-      lastFisheyeFrameMs > 0
-        ? Math.min(0.05, (nowMs - lastFisheyeFrameMs) / 1000)
-        : 0.016;
-    lastFisheyeFrameMs = nowMs;
-
-    let fisheyeAnimating = false;
-    if (Math.abs(currentFisheyeStrength - targetFisheyeStrength) > 0.001) {
-      const reducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (reducedMotion) {
-        currentFisheyeStrength = targetFisheyeStrength;
-      } else {
-        const rate = 1 - Math.exp(-14 * dtSec);
-        currentFisheyeStrength +=
-          (targetFisheyeStrength - currentFisheyeStrength) * rate;
-        if (Math.abs(currentFisheyeStrength - targetFisheyeStrength) <= 0.002) {
-          currentFisheyeStrength = targetFisheyeStrength;
-        } else {
-          fisheyeAnimating = true;
-        }
-      }
-    }
-
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const widthCss = canvasRef.width / dpr;
     const heightCss = canvasRef.height / dpr;
@@ -440,6 +424,113 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       sel && sel.weight === props.mapWeight
         ? (fontIdToIndex.get(sel.fontId) ?? -1)
         : -1;
+    const selectedFont =
+      selectedIndex >= 0 ? props.fonts[selectedIndex] : undefined;
+
+    const nowMs = performance.now();
+    const dtSec =
+      lastFisheyeFrameMs > 0
+        ? Math.min(0.05, Math.max(0.001, (nowMs - lastFisheyeFrameMs) / 1000))
+        : 0.016;
+    lastFisheyeFrameMs = nowMs;
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const fisheyeOn = Boolean(props.fisheyeEnabled);
+    const navigating = isNavigating();
+    const targetStrength =
+      fisheyeOn && (navigating || selectedFont !== undefined)
+        ? MAP_FISHEYE_STRENGTH
+        : 0;
+
+    let targetKey = 'none';
+    let targetCenterX = widthCss * 0.5;
+    let targetCenterY = heightCss * 0.5;
+
+    if (fisheyeOn && navigating) {
+      targetKey = 'nav';
+      targetCenterX = widthCss * 0.5;
+      targetCenterY = heightCss * 0.5;
+    } else if (fisheyeOn && selectedFont) {
+      targetKey = `cell:${selectedFont.id}`;
+      targetCenterX =
+        ((selectedFont.gridX + 0.5) * BASE_CELL_SIZE - camX) * zoom;
+      targetCenterY =
+        ((selectedFont.gridY + 0.5) * BASE_CELL_SIZE - camY) * zoom;
+    } else if (hasLensWorldAnchor) {
+      targetCenterX = (lastLensWorldX - camX) * zoom;
+      targetCenterY = (lastLensWorldY - camY) * zoom;
+    }
+
+    if (targetKey !== 'none') {
+      if (targetKey !== lastFisheyeTargetKey) {
+        if (currentFisheyeStrength <= 0.002 || reducedMotion) {
+          currentFisheyeCenterX = targetCenterX;
+          currentFisheyeCenterY = targetCenterY;
+          fisheyeCenterSettled = true;
+        } else {
+          fisheyeCenterSettled = false;
+        }
+        lastFisheyeTargetKey = targetKey;
+      } else if (fisheyeCenterSettled || reducedMotion) {
+        currentFisheyeCenterX = targetCenterX;
+        currentFisheyeCenterY = targetCenterY;
+        fisheyeCenterSettled = true;
+      }
+    } else {
+      lastFisheyeTargetKey = 'none';
+      if (hasLensWorldAnchor) {
+        currentFisheyeCenterX = targetCenterX;
+        currentFisheyeCenterY = targetCenterY;
+      }
+      fisheyeCenterSettled = true;
+    }
+
+    let fisheyeAnimating = false;
+
+    if (!fisheyeCenterSettled) {
+      const dx = targetCenterX - currentFisheyeCenterX;
+      const dy = targetCenterY - currentFisheyeCenterY;
+      if (Math.hypot(dx, dy) <= 0.5) {
+        currentFisheyeCenterX = targetCenterX;
+        currentFisheyeCenterY = targetCenterY;
+        fisheyeCenterSettled = true;
+      } else {
+        const centerRate = 1 - Math.exp(-18 * dtSec);
+        currentFisheyeCenterX += dx * centerRate;
+        currentFisheyeCenterY += dy * centerRate;
+        fisheyeAnimating = true;
+      }
+    }
+
+    if (Math.abs(currentFisheyeStrength - targetStrength) > 0.001) {
+      if (reducedMotion) {
+        currentFisheyeStrength = targetStrength;
+      } else {
+        const strengthRate = 1 - Math.exp(-14 * dtSec);
+        currentFisheyeStrength +=
+          (targetStrength - currentFisheyeStrength) * strengthRate;
+        if (Math.abs(currentFisheyeStrength - targetStrength) <= 0.002) {
+          currentFisheyeStrength = targetStrength;
+        } else {
+          fisheyeAnimating = true;
+        }
+      }
+    }
+
+    if (currentFisheyeStrength > 0.001 && zoom > 0) {
+      lastLensWorldX = camX + currentFisheyeCenterX / zoom;
+      lastLensWorldY = camY + currentFisheyeCenterY / zoom;
+      hasLensWorldAnchor = true;
+    } else if (targetStrength === 0) {
+      hasLensWorldAnchor = false;
+    }
+
+    if (!fisheyeAnimating) {
+      lastFisheyeFrameMs = 0;
+    }
 
     // Hover (mouse, keyboard arrow focus, or pan center) highlights its cluster
     // (1.0 vs 0.1). Leaving the canvas restores all cells to 1.0 opacity.
@@ -484,6 +575,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
           heightCss,
         ),
         fisheyeFalloff: MAP_FISHEYE_FALLOFF,
+        fisheyeCenterX: currentFisheyeCenterX,
+        fisheyeCenterY: currentFisheyeCenterY,
       });
 
       if (hasMoreDirty || fisheyeAnimating) {
@@ -592,11 +685,12 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
   });
 
-  // Smoothly pop localized Dock-style fisheye lens forward only while panning
+  // Wake animation loop whenever fisheye inputs (toggle, navigation, selection) change
   createEffect(() => {
-    const active = Boolean(props.fisheyeEnabled) && isNavigating();
-    targetFisheyeStrength = active ? MAP_FISHEYE_STRENGTH : 0;
-    lastFisheyeFrameMs = performance.now();
+    void props.fisheyeEnabled;
+    void isNavigating();
+    void props.selectedSelection;
+    void props.mapWeight;
     scheduleRender();
   });
 

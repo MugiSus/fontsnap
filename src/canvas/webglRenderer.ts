@@ -49,6 +49,7 @@ uniform float uShadowPass;
 uniform float uFisheyeStrength;
 uniform float uFisheyeRadiusPx;
 uniform float uFisheyeFalloff;
+uniform vec2 uFisheyeCenter;
 
 out vec2 vUv;
 out vec2 vGlyphUv;
@@ -105,7 +106,7 @@ void main() {
   float effCellPx;
   float glyphBoxPx;
   if (k > 0.001) {
-    vec2 center = uResolution * 0.5;
+    vec2 center = uFisheyeCenter;
     float radiusPx = max(uFisheyeRadiusPx, 1.0);
     vec2 flatPos = rawOrigin + aQuadPos * cellPx;
     screenPos = applyFisheye(flatPos, center, radiusPx, k, uFisheyeFalloff);
@@ -360,6 +361,8 @@ export interface WebGLRenderState {
   fisheyeStrength?: number;
   fisheyeRadiusPx?: number;
   fisheyeFalloff?: number;
+  fisheyeCenterX?: number;
+  fisheyeCenterY?: number;
 }
 
 function compileShader(
@@ -463,6 +466,7 @@ export class WebGLFontMapRenderer {
   private readonly uFisheyeStrength: WebGLUniformLocation | null;
   private readonly uFisheyeRadiusPx: WebGLUniformLocation | null;
   private readonly uFisheyeFalloff: WebGLUniformLocation | null;
+  private readonly uFisheyeCenter: WebGLUniformLocation | null;
   private readonly quadVertexCount: number;
 
   // Reusable single offscreen rasterizers
@@ -536,6 +540,7 @@ export class WebGLFontMapRenderer {
       this.program,
       'uFisheyeFalloff',
     );
+    this.uFisheyeCenter = gl.getUniformLocation(this.program, 'uFisheyeCenter');
 
     gl.bindVertexArray(this.vao);
 
@@ -1061,6 +1066,11 @@ export class WebGLFontMapRenderer {
     gl.uniform1f(this.uFisheyeStrength, state.fisheyeStrength ?? 0.0);
     gl.uniform1f(this.uFisheyeRadiusPx, state.fisheyeRadiusPx ?? 180.0);
     gl.uniform1f(this.uFisheyeFalloff, state.fisheyeFalloff ?? 1.85);
+    gl.uniform2f(
+      this.uFisheyeCenter,
+      state.fisheyeCenterX ?? state.widthCss * 0.5,
+      state.fisheyeCenterY ?? state.heightCss * 0.5,
+    );
 
     // Pass 1: solid +4px bottom-right hard shadow in border color (#D8D8D8)
     gl.uniform1f(this.uShadowPass, 1.0);

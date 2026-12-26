@@ -128,9 +128,11 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
         font.clusterId !== selectedClusterId;
 
       ctx.save();
-      const clusterAlpha = isDimmed ? 0.1 : 1.0;
+      const clusterSwatchAlpha = isDimmed ? 0.1 : 1.0;
+      const clusterGlyphAlpha = isDimmed ? 0.75 : 1.0;
       const fallbackAlpha = fallback ? (isSelected ? 0.5 : 0.16) : 1.0;
-      const swatchAlpha = Math.min(clusterAlpha, fallbackAlpha);
+      const swatchAlpha = Math.min(clusterSwatchAlpha, fallbackAlpha);
+      const glyphAlpha = Math.min(clusterGlyphAlpha, fallbackAlpha);
       ctx.globalAlpha = swatchAlpha;
 
       if (font.clusterCssColor && cellPx >= 4) {
@@ -155,7 +157,7 @@ export function renderFallback2D(params: Fallback2DRenderParams): void {
       }
 
       const fontSize = computeCellGlyphSize(cellPx, cellText);
-      ctx.globalAlpha = ready ? fallbackAlpha : fallbackAlpha * 0.16;
+      ctx.globalAlpha = ready ? glyphAlpha : glyphAlpha * 0.16;
       ctx.fillStyle = isSelected ? '#FFFFFF' : '#000000';
       ctx.font = buildCanvasFontShorthand(font, fontSize, font.weight);
       drawCenteredCanvasText(

@@ -302,9 +302,11 @@ void main() {
     !isSelected &&
     hasActiveCluster &&
     abs(vClusterId - uSelectedClusterId) >= 0.5;
-  float clusterOpacity = isDimmed ? 0.1 : 1.0;
+  float clusterSwatchOpacity = isDimmed ? 0.1 : 1.0;
+  float clusterGlyphOpacity = isDimmed ? 0.75 : 1.0;
   float fallbackOpacity = isFallback ? (isSelected ? 0.5 : 0.16) : 1.0;
-  float swatchOpacity = min(clusterOpacity, fallbackOpacity);
+  float swatchOpacity = min(clusterSwatchOpacity, fallbackOpacity);
+  float glyphOpacity = min(clusterGlyphOpacity, fallbackOpacity);
 
   vec3 bg = isSelected ? vec3(0.0) : (isHovered ? vec3(0.949) : vec3(1.0));
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
@@ -414,7 +416,7 @@ void main() {
     }
   }
 
-  vec3 finalColor = mix(cellBg, fg, alpha * fallbackOpacity);
+  vec3 finalColor = mix(cellBg, fg, alpha * glyphOpacity);
   if (!isSelected && fisheyeBorderMask > 0.004) {
     finalColor = mix(finalColor, borderColor, fisheyeBorderMask);
   }

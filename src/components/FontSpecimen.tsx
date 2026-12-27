@@ -1,4 +1,5 @@
 import { createEffect, createMemo, Match, Show, Switch } from 'solid-js';
+import { CloseIcon, DownloadIcon, GlobeIcon } from './ui/icons.tsx';
 import type { FontVariant, SpecimenMetadataOptions } from '../types/font.ts';
 import { fontLoader } from '../services/fontLoader.ts';
 import {
@@ -143,18 +144,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
                 title='Remove from history'
                 onClick={() => onRemove()(props.font)}
               >
-                <svg
-                  width='11'
-                  height='11'
-                  viewBox='0 0 12 12'
-                  fill='none'
-                  stroke='currentColor'
-                  stroke-width='1.6'
-                  stroke-linecap='square'
-                  aria-hidden='true'
-                >
-                  <path d='M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5' />
-                </svg>
+                <CloseIcon class='size-3.5' />
               </button>
             )}
           </Show>
@@ -183,7 +173,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               </Show>
               <div class='flex min-w-0 flex-col gap-0.5'>
                 <span
-                  class='truncate text-[15px] leading-[1.2] xl:text-[19px]'
+                  class='overflow-x-clip overflow-y-visible text-[15px] leading-[1.25] text-ellipsis whitespace-nowrap xl:text-[19px]'
                   style={{
                     ...fontFaceStyle(),
                     ...(props.size ? { 'font-size': `${props.size}px` } : {}),
@@ -195,7 +185,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
                 </span>
                 <Show when={model().metadata.showFamily && hasCustomPreview()}>
                   <span
-                    class='truncate text-[11px] leading-[1.2] opacity-78 xl:text-[13px]'
+                    class='overflow-x-clip overflow-y-visible text-[11px] leading-[1.25] text-ellipsis whitespace-nowrap opacity-78 xl:text-[13px]'
                     style={fontFaceStyle()}
                   >
                     {model().displayText}
@@ -219,21 +209,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               aria-label={`Visit ${props.font.family} on Google Fonts`}
               title={`Visit ${props.font.family} on Google Fonts`}
             >
-              <svg
-                width='13'
-                height='13'
-                viewBox='0 0 16 16'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.5'
-                stroke-linecap='square'
-                stroke-linejoin='miter'
-                aria-hidden='true'
-              >
-                <circle cx='8' cy='8' r='6' />
-                <ellipse cx='8' cy='8' rx='2.75' ry='6' />
-                <path d='M2 8h12' />
-              </svg>
+              <GlobeIcon class='size-3.5' />
             </a>
             <a
               class='flex size-[22px] shrink-0 cursor-pointer items-center justify-center p-0 text-inherit no-underline hover:bg-[#808080]/18 xl:size-6'
@@ -244,21 +220,7 @@ export function FontSpecimen(props: FontSpecimenProps) {
               aria-label={`Download ${props.font.family} from Google Fonts`}
               title={`Download ${props.font.family}`}
             >
-              <svg
-                width='13'
-                height='13'
-                viewBox='0 0 16 16'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.6'
-                stroke-linecap='square'
-                stroke-linejoin='miter'
-                aria-hidden='true'
-              >
-                <path d='M8 2v8.5' />
-                <path d='M4.25 7.25 8 11l3.75-3.75' />
-                <path d='M2.5 13.5h11' />
-              </svg>
+              <DownloadIcon class='size-3.5' />
             </a>
           </div>
         </div>

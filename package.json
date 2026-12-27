@@ -8,7 +8,6 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "deploy": "pnpm build && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
     "lint:fix": "oxlint . --fix",
@@ -27,6 +26,7 @@
     "umap-js": "^1.4.0"
   },
   "devDependencies": {
+    "@iconify-json/carbon": "^1.2.30",
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.5",
     "@types/culori": "^4.0.1",
@@ -40,6 +40,7 @@
     "oxlint": "^1.98.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
+    "unplugin-icons": "^24.0.1",
     "vite": "^6.4.6",
     "vite-plugin-solid": "^2.11.17",
     "wrangler": "^4.177.0"

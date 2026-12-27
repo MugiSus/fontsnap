@@ -43,25 +43,12 @@ export function ExitFullscreenIcon(props: IconProps) {
   return <IconMinimize class={iconClass(props.class)} aria-hidden='true' />;
 }
 
-export function HideTopBarIcon(props: IconProps) {
+export function TopBarIcon(props: IconProps) {
   return <IconUpToTop class={iconClass(props.class)} aria-hidden='true' />;
 }
 
 // App-specific 32x32 (2px stroke) glyphs aligned with the IBM Carbon grid and
 // zero-radius UI chrome.
-
-export function ShowTopBarIcon(props: IconProps) {
-  return (
-    <svg
-      class={iconClass(props.class)}
-      viewBox='0 0 32 32'
-      fill='currentColor'
-      aria-hidden='true'
-    >
-      <path d='M16 25.4L6 15.4L7.4 14l8.6 8.6l8.6-8.6L26 15.4zM4 8h24v2H4z' />
-    </svg>
-  );
-}
 
 const DOCK_ICON_PATHS: Record<DockSide, string> = {
   left: 'M2 4h28v24H2Zm10 2v20h16V6Z',

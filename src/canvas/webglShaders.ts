@@ -162,7 +162,8 @@ void main() {
       float spanX = length(wR - wL);
       float spanY = length(wB - wT);
       effCellPx = max(spanX, spanY);
-      glyphBoxPx = max(4.0, min(spanX, spanY));
+      // Never shrink font samples below the unwarped 1x cell size even in compressed peripheral cells
+      glyphBoxPx = max(max(cellPx, 4.0), min(spanX, spanY));
       glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
     }
   } else {

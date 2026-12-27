@@ -11,9 +11,8 @@ import {
   ExitFullscreenIcon,
   FisheyeIcon,
   FullscreenIcon,
-  HideTopBarIcon,
   MoreVerticalIcon,
-  ShowTopBarIcon,
+  TopBarIcon,
 } from './ui/icons.tsx';
 import {
   Switch,
@@ -168,21 +167,23 @@ export function ViewOptionsMenu(props: ViewOptionsMenuProps) {
           </div>
 
           <div class='flex flex-col gap-0.5 border-t border-[#e5e5e5] pt-1.5'>
-            <button
-              type='button'
-              class='flex w-full cursor-pointer items-center gap-1.5 border-0 bg-white px-1.5 py-1.5 font-inter text-xs font-medium text-black hover:bg-[#efefef] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-black'
-              onClick={() => {
-                props.onOpenChange(false);
-                props.onToggleToolbar();
+            <Switch
+              checked={!props.toolbarHidden}
+              onChange={(checked) => {
+                if (checked === props.toolbarHidden) {
+                  props.onToggleToolbar();
+                }
               }}
+              class='flex w-full items-center pr-1.5 hover:bg-[#efefef]'
             >
-              <Show when={props.toolbarHidden} fallback={<HideTopBarIcon />}>
-                <ShowTopBarIcon />
-              </Show>
-              <span>
-                {props.toolbarHidden ? 'Show top bar' : 'Hide top bar'}
-              </span>
-            </button>
+              <SwitchLabel class='flex flex-1 items-center gap-1.5 py-1.5 pr-2 pl-1.5'>
+                <TopBarIcon />
+                <span>Toolbar</span>
+              </SwitchLabel>
+              <SwitchControl>
+                <SwitchThumb />
+              </SwitchControl>
+            </Switch>
             <Show when={props.fullscreenSupported}>
               <button
                 type='button'

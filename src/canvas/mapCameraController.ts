@@ -24,6 +24,9 @@ export interface FisheyeHitState {
   strength2?: number;
   center2X?: number;
   center2Y?: number;
+  strength3?: number;
+  center3X?: number;
+  center3Y?: number;
 }
 
 export interface MapCameraCallbacks {
@@ -226,8 +229,9 @@ export class MapCameraController {
     const fisheye = this.cb.getFisheyeState?.();
     const strength = fisheye?.strength ?? 0;
     const strength2 = fisheye?.strength2 ?? 0;
+    const strength3 = fisheye?.strength3 ?? 0;
     const { x: sx, y: sy } =
-      strength > 0.001 || strength2 > 0.001
+      strength > 0.001 || strength2 > 0.001 || strength3 > 0.001
         ? unwarpDualFisheyePoint(
             rawSx,
             rawSy,
@@ -241,6 +245,9 @@ export class MapCameraController {
             fisheye?.center2X ?? rect.width * 0.5,
             fisheye?.center2Y ?? rect.height * 0.5,
             MAP_FISHEYE_FALLOFF,
+            strength3,
+            fisheye?.center3X ?? rect.width * 0.5,
+            fisheye?.center3Y ?? rect.height * 0.5,
           )
         : { x: rawSx, y: rawSy };
     const wx = this.camX + sx / this.zoom;

@@ -8,10 +8,16 @@ import type { FocusRequest } from '../state/appState.ts';
 import { fontLoader } from '../services/fontLoader.ts';
 import {
   initFallbackDetector,
+  isFallbackDetectorReady,
   isFallbackText,
 } from '../services/fontFallbackDetector.ts';
 import { resolveDisplayText } from './specimenModel.ts';
-import { WebGLFontMapRenderer } from '../canvas/webglRenderer.ts';
+import {
+  BASE_TILE_PX,
+  HIRES_THRESHOLD_PHYS_PX,
+  WebGLFontMapRenderer,
+} from '../canvas/webglRenderer.ts';
+import { glyphTileCache } from '../services/glyphTileCache.ts';
 import { renderFallback2D } from '../canvas/fallback2dRenderer.ts';
 import {
   BASE_CELL_SIZE,
@@ -19,6 +25,8 @@ import {
 } from '../canvas/mapCameraController.ts';
 import type { GridCoord } from '../canvas/mapCameraController.ts';
 import { DualFisheyeController } from '../canvas/fisheyeController.ts';
+import type { DualFisheyeFrame } from '../canvas/fisheyeController.ts';
+import { estimateDualFisheyeCellMag } from '../canvas/fisheyeMath.ts';
 
 export interface FontMapCanvasProps {
   fonts: readonly FontVariant[];
@@ -57,6 +65,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   // Reusable per-frame buffers
   const visibleEntries: { idx: number; order: number }[] = [];
   const visibleIndices: number[] = [];
+  const hiResEntries: { idx: number; physPx: number }[] = [];
+  const hiResIndices: number[] = [];
   const visibleFontsToLoad: {
     font: FontVariant;
     weight: number;
@@ -71,6 +81,15 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (rafId === null) {
       rafId = requestAnimationFrame(renderFrame);
     }
+  }
+
+  function renderNow(): void {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    needsRender = true;
+    renderFrame();
   }
 
   function setHoveredIndex(nextIdx: number): void {
@@ -319,7 +338,9 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     const h = Math.max(1, Math.floor(rect.height));
     const targetW = Math.floor(w * dpr);
     const targetH = Math.floor(h * dpr);
-    if (canvasRef.width !== targetW || canvasRef.height !== targetH) {
+    const sizeChanged =
+      canvasRef.width !== targetW || canvasRef.height !== targetH;
+    if (sizeChanged) {
       canvasRef.width = targetW;
       canvasRef.height = targetH;
       canvasRef.style.width = `${w}px`;
@@ -328,18 +349,28 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (!camera.isInitialized()) {
       camera.fitToGrid();
     }
-    scheduleRender();
+    // Resizing a WebGL canvas immediately clears its drawing buffer to black;
+    // render synchronously in the same frame so dock/window resizes never flash black.
+    if (sizeChanged) {
+      renderNow();
+    } else {
+      scheduleRender();
+    }
   }
 
   function collectVisibleCells(
     widthCss: number,
     heightCss: number,
+    dpr: number,
     camX: number,
     camY: number,
     zoom: number,
+    lensFrame: DualFisheyeFrame,
   ): void {
     visibleEntries.length = 0;
     visibleIndices.length = 0;
+    hiResEntries.length = 0;
+    hiResIndices.length = 0;
     visibleFontsToLoad.length = 0;
 
     const cols = props.gridCols;
@@ -347,8 +378,18 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     if (cols === 0 || rows === 0) return;
 
     const cellPx = BASE_CELL_SIZE * zoom;
+    const basePhysPx = cellPx * dpr;
+    const hasFisheye =
+      lensFrame.lens1Strength > 0.001 ||
+      lensFrame.lens2Strength > 0.001 ||
+      lensFrame.lens3Strength > 0.001;
     const shouldLoadFonts = cellPx >= 20;
     const preview = props.previewText;
+    const isDefaultTwoChar = preview.trim().length === 0;
+    const weightCacheReady = glyphTileCache.isWeightHydrated(
+      BASE_TILE_PX,
+      props.mapWeight,
+    );
 
     const minCol = Math.max(0, Math.floor(camX / BASE_CELL_SIZE));
     const maxCol = Math.min(
@@ -377,18 +418,65 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     for (let i = 0; i < visibleEntries.length; i++) {
       const idx = visibleEntries[i].idx;
       visibleIndices.push(idx);
-      if (shouldLoadFonts) {
-        const font = props.fonts[idx];
-        if (font) {
-          const cellText = resolveDisplayText(preview, font);
-          if (!fontLoader.isReady(font, cellText, font.weight)) {
-            visibleFontsToLoad.push({
-              font,
-              weight: font.weight,
-              sampleText: cellText,
-            });
-          }
+      const font = props.fonts[idx];
+      if (!font) continue;
+
+      let cellPhysPx = basePhysPx;
+      if (hasFisheye) {
+        const fx = ((font.gridX + 0.5) * BASE_CELL_SIZE - camX) * zoom;
+        const fy = ((font.gridY + 0.5) * BASE_CELL_SIZE - camY) * zoom;
+        cellPhysPx =
+          basePhysPx *
+          estimateDualFisheyeCellMag(
+            fx,
+            fy,
+            lensFrame.radiusPx,
+            lensFrame.lens1Strength,
+            lensFrame.lens1CenterX,
+            lensFrame.lens1CenterY,
+            lensFrame.lens2Strength,
+            lensFrame.lens2CenterX,
+            lensFrame.lens2CenterY,
+            lensFrame.falloff,
+            lensFrame.lens3Strength,
+            lensFrame.lens3CenterX,
+            lensFrame.lens3CenterY,
+          );
+      }
+
+      const needsHiRes = cellPhysPx >= HIRES_THRESHOLD_PHYS_PX;
+      if (needsHiRes) {
+        hiResEntries.push({ idx, physPx: cellPhysPx });
+      }
+
+      if (shouldLoadFonts || needsHiRes) {
+        const cellText = resolveDisplayText(preview, font);
+        // Defer Base-only default 2-char network loads until IndexedDB hydration finishes,
+        // and skip them completely when a cached WebGL Base tile already satisfies the cell.
+        const deferOrSatisfiedByCache =
+          webglRenderer !== null &&
+          !needsHiRes &&
+          isDefaultTwoChar &&
+          (!weightCacheReady ||
+            glyphTileCache.has(font, BASE_TILE_PX, cellText));
+        if (
+          !deferOrSatisfiedByCache &&
+          !fontLoader.isReady(font, cellText, font.weight)
+        ) {
+          visibleFontsToLoad.push({
+            font,
+            weight: font.weight,
+            sampleText: cellText,
+          });
         }
+      }
+    }
+
+    // Prioritize the largest cells (e.g. fisheye focus / deep zoom) for HiRes slots
+    if (hiResEntries.length > 0) {
+      hiResEntries.sort((a, b) => b.physPx - a.physPx);
+      for (let i = 0; i < hiResEntries.length; i++) {
+        hiResIndices.push(hiResEntries[i].idx);
       }
     }
   }
@@ -402,8 +490,6 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     const widthCss = canvasRef.width / dpr;
     const heightCss = canvasRef.height / dpr;
     const { camX, camY, zoom } = camera.getSnapshot();
-
-    collectVisibleCells(widthCss, heightCss, camX, camY, zoom);
 
     const sel = props.selectedSelection;
     const selectedIndex =
@@ -423,6 +509,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       nowMs: performance.now(),
       enabled: Boolean(props.fisheyeEnabled),
       navigating: isNavigating(),
+      mapKey: String(props.mapWeight),
       selectedFont,
       hoveredFont,
       cellSize: BASE_CELL_SIZE,
@@ -433,6 +520,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       heightCss,
       reducedMotion,
     });
+
+    collectVisibleCells(widthCss, heightCss, dpr, camX, camY, zoom, lensFrame);
 
     // Hover (mouse, keyboard arrow focus, or touch crosshair) highlights its cluster
     // by dimming non-matching cluster swatches (1.0 vs 0.1) while keeping glyphs crisp.
@@ -447,13 +536,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       isFallbackText(font, displayText, font.weight);
 
     if (webglRenderer) {
-      const physCellPx = BASE_CELL_SIZE * zoom * dpr * lensFrame.peakMag;
       const hasMoreDirty = webglRenderer.uploadVisibleDirtyGlyphs(
         props.fonts,
         visibleIndices,
-        physCellPx,
+        hiResIndices,
         isFontReady,
         isFontFallback,
+        isFallbackDetectorReady(),
       );
 
       webglRenderer.render({
@@ -476,6 +565,9 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         fisheye2Strength: lensFrame.lens2Strength,
         fisheye2CenterX: lensFrame.lens2CenterX,
         fisheye2CenterY: lensFrame.lens2CenterY,
+        fisheye3Strength: lensFrame.lens3Strength,
+        fisheye3CenterX: lensFrame.lens3CenterX,
+        fisheye3CenterY: lensFrame.lens3CenterY,
       });
 
       if (hasMoreDirty || lensFrame.animating) {
@@ -557,6 +649,16 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     webglRenderer?.setFonts(fonts, gridIndex, gridCols, gridRows);
     camera.syncGridDimensions(gridCols, gridRows);
     scheduleRender();
+
+    // Lazily hydrate cached 2-letter base tiles for the active weight only
+    void glyphTileCache.hydrateWeight(BASE_TILE_PX, weight).then((count) => {
+      if (currentMapWeight !== weight) return;
+      if (count > 0) {
+        webglRenderer?.invalidatePlaceholderTiles();
+      }
+      // Always re-render once hydration settles so cache misses kick off font loading
+      scheduleRender();
+    });
   });
 
   // Sync previewText (read reactive prop before optional-chaining webglRenderer)
@@ -595,7 +697,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
 
   onMount(() => {
     void initFallbackDetector().then(() => {
-      webglRenderer?.invalidateAll();
+      webglRenderer?.invalidateUnverifiedTiles();
       scheduleRender();
     });
     initRenderer();

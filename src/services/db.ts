@@ -2,9 +2,10 @@ import type { FontDataset, FontSelectionKey } from '../types/font.ts';
 import { isWeightStep } from '../types/font.ts';
 
 const DB_NAME = 'font-shufflesnap-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_DATASET = 'dataset';
 const STORE_STATE = 'state';
+const STORE_GLYPH_TILES = 'glyph_tiles';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -19,6 +20,9 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_STATE)) {
         db.createObjectStore(STORE_STATE);
+      }
+      if (!db.objectStoreNames.contains(STORE_GLYPH_TILES)) {
+        db.createObjectStore(STORE_GLYPH_TILES);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -115,6 +119,89 @@ export async function saveHistory(
       );
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function loadGlyphTilesByPrefix(
+  prefix: string,
+): Promise<Map<string, Uint8Array>> {
+  const result = new Map<string, Uint8Array>();
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_GLYPH_TILES, 'readonly');
+      const store = tx.objectStore(STORE_GLYPH_TILES);
+      const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = cursor.key;
+        const val = cursor.value;
+        if (typeof key === 'string') {
+          if (val instanceof Uint8Array) {
+            result.set(key, val);
+          } else if (val instanceof ArrayBuffer) {
+            result.set(key, new Uint8Array(val));
+          }
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors
+  }
+  return result;
+}
+
+export async function saveGlyphTilesBatch(
+  entries: ReadonlyArray<readonly [string, Uint8Array]>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_GLYPH_TILES, 'readwrite');
+      const store = tx.objectStore(STORE_GLYPH_TILES);
+      for (let i = 0; i < entries.length; i++) {
+        const [key, data] = entries[i];
+        store.put(data, key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage quota or private-mode errors gracefully
+  }
+}
+
+export async function pruneGlyphTilesOutsideVersion(
+  activePrefix: string,
+): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_GLYPH_TILES, 'readwrite');
+      const store = tx.objectStore(STORE_GLYPH_TILES);
+      const req = store.openKeyCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const key = cursor.key;
+        if (typeof key === 'string' && !key.startsWith(activePrefix)) {
+          store.delete(key);
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // Ignore storage errors

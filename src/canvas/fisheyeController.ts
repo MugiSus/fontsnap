@@ -24,19 +24,16 @@ interface LensStepParams {
   targetWorldY: number;
   centerRate: number;
   strengthRate: number;
-  camX: number;
-  camY: number;
   zoom: number;
-  widthCss: number;
-  heightCss: number;
   reducedMotion: boolean;
-  requirePrevInViewport: boolean;
+  easePosition: boolean;
 }
 
 export interface DualFisheyeStepInput {
   nowMs: number;
   enabled: boolean;
   navigating: boolean;
+  mapKey?: string;
   selectedFont: FontVariant | undefined;
   hoveredFont: FontVariant | undefined;
   cellSize: number;
@@ -59,6 +56,9 @@ export interface DualFisheyeFrame {
   lens2Strength: number;
   lens2CenterX: number;
   lens2CenterY: number;
+  lens3Strength: number;
+  lens3CenterX: number;
+  lens3CenterY: number;
 }
 
 function createLensState(): FisheyeLensState {
@@ -70,6 +70,13 @@ function createLensState(): FisheyeLensState {
     targetKey: 'none',
     settled: true,
   };
+}
+
+function resetLensState(lens: FisheyeLensState): void {
+  lens.strength = 0;
+  lens.hasWorldAnchor = false;
+  lens.targetKey = 'none';
+  lens.settled = true;
 }
 
 function isWorldPointInViewport(
@@ -92,24 +99,40 @@ function isWorldPointInViewport(
   );
 }
 
+function stepStrengthOnly(
+  lens: FisheyeLensState,
+  targetStrength: number,
+  strengthRate: number,
+  reducedMotion: boolean,
+): boolean {
+  let animating = false;
+  if (Math.abs(lens.strength - targetStrength) > 0.001) {
+    if (reducedMotion) {
+      lens.strength = targetStrength;
+    } else {
+      lens.strength += (targetStrength - lens.strength) * strengthRate;
+      if (Math.abs(lens.strength - targetStrength) <= 0.002) {
+        lens.strength = targetStrength;
+      } else {
+        animating = true;
+      }
+    }
+  }
+  if (lens.strength <= 0.001 && targetStrength === 0) {
+    lens.strength = 0;
+    lens.hasWorldAnchor = false;
+    lens.targetKey = 'none';
+  }
+  return animating;
+}
+
 function stepLens(lens: FisheyeLensState, p: LensStepParams): boolean {
   let animating = false;
 
   if (p.nextKey !== 'none') {
     if (p.nextKey !== lens.targetKey) {
       const hadActive = lens.targetKey !== 'none' || lens.strength > 0.002;
-      let canEase = hadActive && !p.reducedMotion;
-      if (canEase && p.requirePrevInViewport) {
-        canEase = isWorldPointInViewport(
-          lens.worldX,
-          lens.worldY,
-          p.camX,
-          p.camY,
-          p.zoom,
-          p.widthCss,
-          p.heightCss,
-        );
-      }
+      const canEase = p.easePosition && hadActive && !p.reducedMotion;
       if (!canEase) {
         lens.worldX = p.targetWorldX;
         lens.worldY = p.targetWorldY;
@@ -118,7 +141,7 @@ function stepLens(lens: FisheyeLensState, p: LensStepParams): boolean {
         lens.settled = false;
       }
       lens.targetKey = p.nextKey;
-    } else if (lens.settled || p.reducedMotion) {
+    } else if (lens.settled || p.reducedMotion || !p.easePosition) {
       lens.worldX = p.targetWorldX;
       lens.worldY = p.targetWorldY;
       lens.settled = true;
@@ -143,30 +166,22 @@ function stepLens(lens: FisheyeLensState, p: LensStepParams): boolean {
     }
   }
 
-  if (Math.abs(lens.strength - p.targetStrength) > 0.001) {
-    if (p.reducedMotion) {
-      lens.strength = p.targetStrength;
-    } else {
-      lens.strength += (p.targetStrength - lens.strength) * p.strengthRate;
-      if (Math.abs(lens.strength - p.targetStrength) <= 0.002) {
-        lens.strength = p.targetStrength;
-      } else {
-        animating = true;
-      }
-    }
-  }
-
-  if (lens.strength <= 0.001 && p.targetStrength === 0) {
-    lens.hasWorldAnchor = false;
+  if (
+    stepStrengthOnly(lens, p.targetStrength, p.strengthRate, p.reducedMotion)
+  ) {
+    animating = true;
   }
 
   return animating;
 }
 
 /**
- * Manages the two independent world-anchored fisheye lenses:
- * - Lens 1: selected font cell (auto-fades off-screen; snaps instead of easing from off-screen)
+ * Manages world-anchored fisheye lenses:
+ * - Lens 1: selected font cell — snaps in place and crossfades strength without
+ *   sweeping across unrelated cells
  * - Lens 2: hovered font cell (or viewport center during touch crosshair navigation)
+ * - Lens 3: fading-out previous selected cell so selection changes ease out smoothly
+ *   in place while the newly selected cell eases in (or inherits Hover strength)
  *
  * Storing positions in world coordinates keeps hit-testing 0-frame-lag accurate
  * across camera pans and zooms.
@@ -174,6 +189,8 @@ function stepLens(lens: FisheyeLensState, p: LensStepParams): boolean {
 export class DualFisheyeController {
   private readonly lens1 = createLensState();
   private readonly lens2 = createLensState();
+  private readonly lens3 = createLensState();
+  private lastMapKey: string | undefined = undefined;
   private lastFrameMs = 0;
 
   getHitState(camX: number, camY: number, zoom: number): FisheyeHitState {
@@ -184,6 +201,9 @@ export class DualFisheyeController {
       strength2: this.lens2.strength,
       center2X: (this.lens2.worldX - camX) * zoom,
       center2Y: (this.lens2.worldY - camY) * zoom,
+      strength3: this.lens3.strength,
+      center3X: (this.lens3.worldX - camX) * zoom,
+      center3Y: (this.lens3.worldY - camY) * zoom,
     };
   }
 
@@ -192,6 +212,7 @@ export class DualFisheyeController {
       nowMs,
       enabled,
       navigating,
+      mapKey,
       selectedFont,
       hoveredFont,
       cellSize,
@@ -208,6 +229,14 @@ export class DualFisheyeController {
         ? Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000))
         : 0.016;
     this.lastFrameMs = nowMs;
+
+    const mapLayoutChanged =
+      mapKey !== undefined &&
+      this.lastMapKey !== undefined &&
+      mapKey !== this.lastMapKey;
+    if (mapKey !== undefined) {
+      this.lastMapKey = mapKey;
+    }
 
     const cellPx = cellSize * zoom;
     const radiusPx = computeMapFisheyeRadiusPx(cellPx, widthCss, heightCss);
@@ -242,63 +271,97 @@ export class DualFisheyeController {
 
     const nextLens1Key =
       enabled && selectedFont && selectedVisible
-        ? `cell:${selectedFont.id}`
+        ? `cell:${selectedFont.id}:${selectedFont.gridX},${selectedFont.gridY}`
         : 'none';
     const nextLens2Key =
       enabled && hoveredFont
-        ? `cell:${hoveredFont.id}`
+        ? `cell:${hoveredFont.id}:${hoveredFont.gridX},${hoveredFont.gridY}`
         : enabled && navigating
           ? 'nav'
           : 'none';
 
-    // When touch navigation commits a cell and ends hover in the same transition
-    // (nextLens2Key === 'none'), hand off Lens 2's active peak directly to Lens 1
-    // so the committed cell never dips while fading out any previous selection lens.
-    const lens2NearSelection =
-      nextLens1Key !== 'none' &&
-      this.lens2.strength > 0.002 &&
-      (this.lens2.targetKey === nextLens1Key ||
+    if (mapLayoutChanged) {
+      // Whole grid rearranged (e.g. weight switch): drop stale fade-out and ease in fresh
+      resetLensState(this.lens3);
+      resetLensState(this.lens1);
+    }
+
+    // Selection changed to a different cell: crossfade strength in place instead of
+    // translating the lens across intervening cells.
+    if (nextLens1Key !== 'none' && nextLens1Key !== this.lens1.targetKey) {
+      const sameAnchorAsPrev1 =
+        this.lens1.hasWorldAnchor &&
+        !mapLayoutChanged &&
         Math.hypot(
-          selectedWorldX - this.lens2.worldX,
-          selectedWorldY - this.lens2.worldY,
+          selectedWorldX - this.lens1.worldX,
+          selectedWorldY - this.lens1.worldY,
         ) <=
-          cellSize * 1.6);
+          cellSize * 0.25;
 
-    if (
-      nextLens1Key !== 'none' &&
-      nextLens1Key !== this.lens1.targetKey &&
-      nextLens2Key === 'none' &&
-      lens2NearSelection
-    ) {
-      const prev1 = { ...this.lens1 };
-      Object.assign(this.lens1, this.lens2);
-      Object.assign(this.lens2, prev1);
-    }
+      const prev1WasActive =
+        !sameAnchorAsPrev1 &&
+        this.lens1.strength > 0.002 &&
+        this.lens1.hasWorldAnchor &&
+        !mapLayoutChanged &&
+        isWorldPointInViewport(
+          this.lens1.worldX,
+          this.lens1.worldY,
+          camX,
+          camY,
+          zoom,
+          widthCss,
+          heightCss,
+          cellPx * 0.5,
+        );
 
-    // If Lens 1 is snapping from inactive/off-screen onto the currently hovered cell,
-    // inherit Lens 2's strength immediately so moving the cursor away right after clicking never dips.
-    const prevLens1OffscreenOrIdle =
-      this.lens1.targetKey === 'none' ||
-      this.lens1.strength <= 0.002 ||
-      !isWorldPointInViewport(
-        this.lens1.worldX,
-        this.lens1.worldY,
-        camX,
-        camY,
-        zoom,
-        widthCss,
-        heightCss,
+      // If switching quickly back to a cell still fading out in Lens 3, reuse its strength
+      const resumeFromLens3 =
+        this.lens3.strength > 0.002 && this.lens3.targetKey === nextLens1Key
+          ? this.lens3.strength
+          : 0;
+
+      // Inherit active Hover/navigation strength when selecting the hovered/centered cell
+      // so clicking or ending a touch drag never dips in magnification.
+      const lens2OnSelection =
+        this.lens2.strength > 0.002 &&
+        (this.lens2.targetKey === nextLens1Key ||
+          Math.hypot(
+            selectedWorldX - this.lens2.worldX,
+            selectedWorldY - this.lens2.worldY,
+          ) <=
+            cellSize * 1.1);
+      const inheritedStrength = Math.max(
+        sameAnchorAsPrev1 ? this.lens1.strength : 0,
+        resumeFromLens3,
+        lens2OnSelection ? this.lens2.strength : 0,
       );
-    if (
-      nextLens1Key !== 'none' &&
-      nextLens1Key !== this.lens1.targetKey &&
-      nextLens1Key === this.lens2.targetKey &&
-      this.lens2.strength > 0.002 &&
-      prevLens1OffscreenOrIdle
-    ) {
-      this.lens1.strength = Math.max(this.lens1.strength, this.lens2.strength);
+
+      if (prev1WasActive) {
+        this.lens3.worldX = this.lens1.worldX;
+        this.lens3.worldY = this.lens1.worldY;
+        this.lens3.strength = this.lens1.strength;
+        this.lens3.targetKey = this.lens1.targetKey;
+        this.lens3.hasWorldAnchor = true;
+        this.lens3.settled = true;
+      } else if (resumeFromLens3 > 0) {
+        resetLensState(this.lens3);
+      }
+
+      // If touch navigation committed this cell and cleared hover simultaneously,
+      // hand Lens 2 cleanly off to Lens 1 rather than keeping a duplicate lens at the same spot.
+      if (lens2OnSelection && nextLens2Key === 'none') {
+        resetLensState(this.lens2);
+      }
+
+      this.lens1.worldX = selectedWorldX;
+      this.lens1.worldY = selectedWorldY;
+      this.lens1.strength = inheritedStrength;
+      this.lens1.targetKey = nextLens1Key;
+      this.lens1.hasWorldAnchor = true;
+      this.lens1.settled = true;
     }
 
+    const strengthRate1 = 1 - Math.exp(-14 * dtSec);
     const animating1 = stepLens(this.lens1, {
       nextKey: nextLens1Key,
       targetStrength: nextLens1Key !== 'none' ? adaptiveStrength : 0,
@@ -314,15 +377,11 @@ export class DualFisheyeController {
           : this.lens1.hasWorldAnchor
             ? this.lens1.worldY
             : viewCenterWorldY,
-      centerRate: 1 - Math.exp(-15 * dtSec),
-      strengthRate: 1 - Math.exp(-14 * dtSec),
-      camX,
-      camY,
+      centerRate: 1,
+      strengthRate: strengthRate1,
       zoom,
-      widthCss,
-      heightCss,
       reducedMotion,
-      requirePrevInViewport: true,
+      easePosition: false,
     });
 
     const animating2 = stepLens(this.lens2, {
@@ -346,21 +405,28 @@ export class DualFisheyeController {
             : viewCenterWorldY,
       centerRate: 1 - Math.exp(-18 * dtSec),
       strengthRate: 1 - Math.exp(-18 * dtSec),
-      camX,
-      camY,
       zoom,
-      widthCss,
-      heightCss,
       reducedMotion,
-      requirePrevInViewport: false,
+      easePosition: true,
     });
 
-    const animating = animating1 || animating2;
+    const animating3 = stepStrengthOnly(
+      this.lens3,
+      0,
+      strengthRate1,
+      reducedMotion,
+    );
+
+    const animating = animating1 || animating2 || animating3;
     if (!animating) {
       this.lastFrameMs = 0;
     }
 
-    const peakStrength = Math.max(this.lens1.strength, this.lens2.strength);
+    const peakStrength = Math.max(
+      this.lens1.strength,
+      this.lens2.strength,
+      this.lens3.strength,
+    );
     const peakMag =
       1 + Math.min(MAP_FISHEYE_MAX_K, peakStrength * MAP_FISHEYE_K_SCALE);
 
@@ -375,6 +441,9 @@ export class DualFisheyeController {
       lens2Strength: this.lens2.strength,
       lens2CenterX: (this.lens2.worldX - camX) * zoom,
       lens2CenterY: (this.lens2.worldY - camY) * zoom,
+      lens3Strength: this.lens3.strength,
+      lens3CenterX: (this.lens3.worldX - camX) * zoom,
+      lens3CenterY: (this.lens3.worldY - camY) * zoom,
     };
   }
 }

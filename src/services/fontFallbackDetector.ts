@@ -167,6 +167,10 @@ function buildSentinelTTF(): Uint8Array {
   return out;
 }
 
+export function isFallbackDetectorReady(): boolean {
+  return sentinelReady;
+}
+
 export function initFallbackDetector(): Promise<void> {
   if (sentinelReady) return Promise.resolve();
   if (sentinelPromise) return sentinelPromise;

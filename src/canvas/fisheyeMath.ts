@@ -149,7 +149,7 @@ export function unwarpFisheyePoint(
   };
 }
 
-function warpDualCore(
+function warpTriCore(
   fx: number,
   fy: number,
   radiusPx: number,
@@ -159,28 +159,44 @@ function warpDualCore(
   k2: number,
   c2x: number,
   c2y: number,
+  k3: number,
+  c3x: number,
+  c3y: number,
   falloff: number,
 ): { x: number; y: number } {
+  const invR = 1 / radiusPx;
   const d1x = fx - c1x;
   const d1y = fy - c1y;
   const d2x = fx - c2x;
   const d2y = fy - c2y;
-  const w1 = evalFisheyeWeight(Math.hypot(d1x, d1y) / radiusPx, k1, falloff);
-  const w2 = evalFisheyeWeight(Math.hypot(d2x, d2y) / radiusPx, k2, falloff);
-  const wSum = w1 + w2;
+  const d3x = fx - c3x;
+  const d3y = fy - c3y;
+  const w1 =
+    k1 > 0.0005
+      ? evalFisheyeWeight(Math.hypot(d1x, d1y) * invR, k1, falloff)
+      : 0;
+  const w2 =
+    k2 > 0.0005
+      ? evalFisheyeWeight(Math.hypot(d2x, d2y) * invR, k2, falloff)
+      : 0;
+  const w3 =
+    k3 > 0.0005
+      ? evalFisheyeWeight(Math.hypot(d3x, d3y) * invR, k3, falloff)
+      : 0;
+  const wSum = w1 + w2 + w3;
   if (wSum <= 1e-6) {
     return { x: fx, y: fy };
   }
-  const scale = Math.max(w1, w2) / wSum;
+  const scale = Math.max(w1, w2, w3) / wSum;
   return {
-    x: fx + scale * (d1x * w1 + d2x * w2),
-    y: fy + scale * (d1y * w1 + d2y * w2),
+    x: fx + scale * (d1x * w1 + d2x * w2 + d3x * w3),
+    y: fy + scale * (d1y * w1 + d2y * w2 + d3y * w3),
   };
 }
 
 /**
- * Forward-warps a flat viewport coordinate through two symmetric fisheye lenses
- * blended with `max(w1, w2)`, so overlapping lenses match a single lens 1:1
+ * Forward-warps a flat viewport coordinate through up to three symmetric fisheye lenses
+ * blended with `max(w1, w2, w3)`, so overlapping lenses match a single lens 1:1
  * everywhere and combined magnification never exceeds a single lens's maximum.
  */
 export function warpDualFisheyePoint(
@@ -196,14 +212,18 @@ export function warpDualFisheyePoint(
   center2X = widthCss * 0.5,
   center2Y = heightCss * 0.5,
   falloff = MAP_FISHEYE_FALLOFF,
+  strength3 = 0,
+  center3X = widthCss * 0.5,
+  center3Y = heightCss * 0.5,
 ): { x: number; y: number } {
   const k1 = clampFisheyeK(strength1);
   const k2 = clampFisheyeK(strength2);
+  const k3 = clampFisheyeK(strength3);
   const radiusPx = computeMapFisheyeRadiusPx(cellPx, widthCss, heightCss);
-  if (Math.max(k1, k2) <= 0.0005 || radiusPx <= 1) {
+  if (Math.max(k1, k2, k3) <= 0.0005 || radiusPx <= 1) {
     return { x: fx, y: fy };
   }
-  return warpDualCore(
+  return warpTriCore(
     fx,
     fy,
     radiusPx,
@@ -213,14 +233,69 @@ export function warpDualFisheyePoint(
     k2,
     center2X,
     center2Y,
+    k3,
+    center3X,
+    center3Y,
     falloff,
   );
 }
 
 /**
- * Exact inverse of the symmetric max-blended dual fisheye warp.
+ * Fast O(1) upper-bound estimate of local cell magnification at flat viewport
+ * coordinates `(fx, fy)` under the active fisheye lenses. Used to promote only
+ * truly enlarged cells into the HiRes glyph atlas without LRU thrashing.
+ */
+export function estimateDualFisheyeCellMag(
+  fx: number,
+  fy: number,
+  radiusPx: number,
+  strength1: number,
+  center1X: number,
+  center1Y: number,
+  strength2 = 0,
+  center2X = 0,
+  center2Y = 0,
+  falloff = MAP_FISHEYE_FALLOFF,
+  strength3 = 0,
+  center3X = 0,
+  center3Y = 0,
+): number {
+  const k1 = clampFisheyeK(strength1);
+  const k2 = clampFisheyeK(strength2);
+  const k3 = clampFisheyeK(strength3);
+  if ((k1 <= 0.0005 && k2 <= 0.0005 && k3 <= 0.0005) || radiusPx <= 1) return 1;
+  const invR = 1 / radiusPx;
+  const w1 =
+    k1 > 0.0005
+      ? evalFisheyeWeight(
+          Math.hypot(fx - center1X, fy - center1Y) * invR,
+          k1,
+          falloff,
+        )
+      : 0;
+  const w2 =
+    k2 > 0.0005
+      ? evalFisheyeWeight(
+          Math.hypot(fx - center2X, fy - center2Y) * invR,
+          k2,
+          falloff,
+        )
+      : 0;
+  const w3 =
+    k3 > 0.0005
+      ? evalFisheyeWeight(
+          Math.hypot(fx - center3X, fy - center3Y) * invR,
+          k3,
+          falloff,
+        )
+      : 0;
+  return 1 + Math.max(w1, w2, w3);
+}
+
+/**
+ * Exact inverse of the symmetric max-blended multi-lens fisheye warp.
  * Uses 1D binary search when only one lens is active, and damped 2D Newton
- * iteration (<0.005px error) when both lenses are active simultaneously.
+ * iteration (<0.005px error) when multiple lenses are active simultaneously.
  */
 export function unwarpDualFisheyePoint(
   sx: number,
@@ -235,41 +310,60 @@ export function unwarpDualFisheyePoint(
   center2X = widthCss * 0.5,
   center2Y = heightCss * 0.5,
   falloff = MAP_FISHEYE_FALLOFF,
+  strength3 = 0,
+  center3X = widthCss * 0.5,
+  center3Y = heightCss * 0.5,
 ): { x: number; y: number } {
   const active1 = strength1 > 0.001;
   const active2 = strength2 > 0.001;
-  if (!active1 && !active2) return { x: sx, y: sy };
-  if (active1 && !active2) {
+  const active3 = strength3 > 0.001;
+  const activeCount = (active1 ? 1 : 0) + (active2 ? 1 : 0) + (active3 ? 1 : 0);
+  if (activeCount === 0) return { x: sx, y: sy };
+  if (activeCount === 1) {
+    if (active1) {
+      return unwarpFisheyePoint(
+        sx,
+        sy,
+        widthCss,
+        heightCss,
+        cellPx,
+        strength1,
+        falloff,
+        center1X,
+        center1Y,
+      );
+    }
+    if (active2) {
+      return unwarpFisheyePoint(
+        sx,
+        sy,
+        widthCss,
+        heightCss,
+        cellPx,
+        strength2,
+        falloff,
+        center2X,
+        center2Y,
+      );
+    }
     return unwarpFisheyePoint(
       sx,
       sy,
       widthCss,
       heightCss,
       cellPx,
-      strength1,
+      strength3,
       falloff,
-      center1X,
-      center1Y,
-    );
-  }
-  if (!active1 && active2) {
-    return unwarpFisheyePoint(
-      sx,
-      sy,
-      widthCss,
-      heightCss,
-      cellPx,
-      strength2,
-      falloff,
-      center2X,
-      center2Y,
+      center3X,
+      center3Y,
     );
   }
 
   const k1 = clampFisheyeK(strength1);
   const k2 = clampFisheyeK(strength2);
+  const k3 = clampFisheyeK(strength3);
   const radiusPx = computeMapFisheyeRadiusPx(cellPx, widthCss, heightCss);
-  if (Math.max(k1, k2) <= 0.0005 || radiusPx <= 1) {
+  if (Math.max(k1, k2, k3) <= 0.0005 || radiusPx <= 1) {
     return { x: sx, y: sy };
   }
 
@@ -277,7 +371,7 @@ export function unwarpDualFisheyePoint(
   let y = sy;
   const eps = 0.25;
   for (let i = 0; i < 10; i++) {
-    const w0 = warpDualCore(
+    const w0 = warpTriCore(
       x,
       y,
       radiusPx,
@@ -287,13 +381,16 @@ export function unwarpDualFisheyePoint(
       k2,
       center2X,
       center2Y,
+      k3,
+      center3X,
+      center3Y,
       falloff,
     );
     const ex = w0.x - sx;
     const ey = w0.y - sy;
     if (ex * ex + ey * ey < 1e-5) break;
 
-    const wX = warpDualCore(
+    const wX = warpTriCore(
       x + eps,
       y,
       radiusPx,
@@ -303,9 +400,12 @@ export function unwarpDualFisheyePoint(
       k2,
       center2X,
       center2Y,
+      k3,
+      center3X,
+      center3Y,
       falloff,
     );
-    const wY = warpDualCore(
+    const wY = warpTriCore(
       x,
       y + eps,
       radiusPx,
@@ -315,6 +415,9 @@ export function unwarpDualFisheyePoint(
       k2,
       center2X,
       center2Y,
+      k3,
+      center3X,
+      center3Y,
       falloff,
     );
     const j00 = (wX.x - w0.x) / eps;

@@ -3,6 +3,8 @@ import { isWeightStep } from '../types/font.ts';
 
 const DB_NAME = 'font-shufflesnap-db';
 const DB_VERSION = 4;
+const DB_OPEN_TIMEOUT_MS = 2000;
+const DB_BLOCKED_TIMEOUT_MS = 300;
 const STORE_DATASET = 'dataset';
 const STORE_STATE = 'state';
 const STORE_GLYPH_TILES = 'glyph_tiles';
@@ -11,8 +13,44 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  const promise = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
+      reject(new Error('IndexedDB is unavailable'));
+      return;
+    }
+
+    let settled = false;
+    let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimers = () => {
+      clearTimeout(openTimer);
+      if (blockedTimer !== null) {
+        clearTimeout(blockedTimer);
+        blockedTimer = null;
+      }
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      if (dbPromise === promise) {
+        dbPromise = null;
+      }
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const openTimer = setTimeout(() => {
+      fail(new Error('IndexedDB open timed out'));
+    }, DB_OPEN_TIMEOUT_MS);
+
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      fail(err);
+      return;
+    }
+
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_DATASET)) {
@@ -25,13 +63,39 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_GLYPH_TILES);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => {
+      if (settled || blockedTimer !== null) return;
+      blockedTimer = setTimeout(() => {
+        fail(new Error('IndexedDB open blocked by another tab'));
+      }, DB_BLOCKED_TIMEOUT_MS);
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
+      clearTimers();
+      db.onversionchange = () => {
+        db.close();
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+      };
+      db.onclose = () => {
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+      };
+      resolve(db);
+    };
     req.onerror = () => {
-      dbPromise = null;
-      reject(req.error);
+      fail(req.error ?? new Error('Failed to open IndexedDB'));
     };
   });
-  return dbPromise;
+  dbPromise = promise;
+  return promise;
 }
 
 export async function getCachedDataset(
@@ -44,6 +108,7 @@ export async function getCachedDataset(
       const req = tx.objectStore(STORE_DATASET).get(`dataset:${version}`);
       req.onsuccess = () => resolve((req.result as FontDataset) ?? null);
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     });
   } catch {
     return null;
@@ -58,6 +123,7 @@ export async function saveCachedDataset(dataset: FontDataset): Promise<void> {
       tx.objectStore(STORE_DATASET).put(dataset, `dataset:${dataset.version}`);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
     });
   } catch {
     // Ignore storage quota or private-mode errors gracefully
@@ -100,6 +166,7 @@ export async function getSavedHistory(): Promise<FontSelectionKey[]> {
         resolve(parsed);
       };
       req.onerror = () => resolve([]);
+      tx.onabort = () => resolve([]);
     });
   } catch {
     return [];
@@ -119,6 +186,7 @@ export async function saveHistory(
       );
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
     });
   } catch {
     // Ignore storage errors
@@ -154,6 +222,7 @@ export async function loadGlyphTilesByPrefix(
         cursor.continue();
       };
       req.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
   } catch {
     // Ignore storage errors
@@ -176,6 +245,7 @@ export async function saveGlyphTilesBatch(
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
     });
   } catch {
     // Ignore storage quota or private-mode errors gracefully
@@ -202,6 +272,7 @@ export async function pruneGlyphTilesOutsideVersion(
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
   } catch {
     // Ignore storage errors

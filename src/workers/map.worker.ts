@@ -126,14 +126,23 @@ self.onmessage = async (event: MessageEvent<MapWorkerRequest>) => {
   }
 
   if (msg.type === 'index-dataset') {
-    const gridIndex = buildGridIndex(msg.dataset);
-    const response: MapWorkerResponse = {
-      type: 'dataset-ready',
-      requestId: msg.requestId,
-      dataset: msg.dataset,
-      gridIndex,
-    };
-    self.postMessage(response, { transfer: [gridIndex.buffer] });
+    try {
+      const gridIndex = buildGridIndex(msg.dataset);
+      const response: MapWorkerResponse = {
+        type: 'dataset-ready',
+        requestId: msg.requestId,
+        dataset: msg.dataset,
+        gridIndex,
+      };
+      self.postMessage(response, { transfer: [gridIndex.buffer] });
+    } catch (err) {
+      const response: MapWorkerResponse = {
+        type: 'dataset-error',
+        requestId: msg.requestId,
+        message: err instanceof Error ? err.message : 'Unknown worker error',
+      };
+      self.postMessage(response);
+    }
     return;
   }
 

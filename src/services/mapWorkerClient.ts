@@ -91,14 +91,22 @@ class MapWorkerClient {
       }
     };
 
-    worker.onerror = (err) => {
-      const error = new Error(err.message || 'Map worker failed');
+    const failPending = (message: string) => {
+      const error = new Error(message);
       for (const [, entry] of this.pending) {
         entry.reject(error);
       }
       this.pending.clear();
       worker.terminate();
       this.worker = null;
+    };
+
+    worker.onerror = (err) => {
+      failPending(err.message || 'Map worker failed');
+    };
+
+    worker.onmessageerror = () => {
+      failPending('Map worker message deserialization failed');
     };
 
     this.worker = worker;

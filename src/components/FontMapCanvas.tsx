@@ -222,6 +222,17 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
   }
 
+  function zoomFromKeyboard(factor: number): void {
+    if (isKeyboardFocus && hoveredFontIndex >= 0) {
+      const focusedFont = props.fonts[hoveredFontIndex];
+      if (focusedFont) {
+        camera.zoomAtCell(focusedFont.gridX, focusedFont.gridY, factor);
+        return;
+      }
+    }
+    camera.zoomAtCenter(factor);
+  }
+
   function handleKeyDown(e: KeyboardEvent): void {
     if (props.fonts.length === 0) return;
 
@@ -297,13 +308,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
 
     if (e.key === '+' || e.key === '=') {
       e.preventDefault();
-      camera.zoomAtCenter(1.25);
+      zoomFromKeyboard(1.25);
       return;
     }
 
     if (e.key === '-' || e.key === '_') {
       e.preventDefault();
-      camera.zoomAtCenter(1 / 1.25);
+      zoomFromKeyboard(1 / 1.25);
       return;
     }
 

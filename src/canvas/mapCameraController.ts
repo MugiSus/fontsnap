@@ -261,6 +261,22 @@ export class MapCameraController {
     this.cb.onRenderNeeded();
   }
 
+  zoomAtCell(col: number, row: number, factor: number): void {
+    const rect = this.cb.getCanvasRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
+    if (nextZoom === this.zoom) return;
+    const worldX = (col + 0.5) * BASE_CELL_SIZE;
+    const worldY = (row + 0.5) * BASE_CELL_SIZE;
+    const sx = (worldX - this.camX) * this.zoom;
+    const sy = (worldY - this.camY) * this.zoom;
+    this.zoom = nextZoom;
+    this.camX = worldX - sx / this.zoom;
+    this.camY = worldY - sy / this.zoom;
+    this.ensureCellVisible(col, row);
+    this.cb.onRenderNeeded();
+  }
+
   screenToCell(clientX: number, clientY: number): GridCoord | null {
     const rect = this.cb.getCanvasRect();
     const { cols, rows } = this.cb.getGridSize();

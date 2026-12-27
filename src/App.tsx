@@ -7,9 +7,14 @@ import {
   Show,
 } from 'solid-js';
 import { Popover } from '@kobalte/core/popover';
-import { Switch } from '@kobalte/core/switch';
 import { TextField } from '@kobalte/core/text-field';
 import { ToggleGroup } from '@kobalte/core/toggle-group';
+import {
+  Switch,
+  SwitchControl,
+  SwitchLabel,
+  SwitchThumb,
+} from './components/ui/switch.tsx';
 import { FontSpecimen } from './components/FontSpecimen.tsx';
 import { FontMapCanvas } from './components/FontMapCanvas.tsx';
 import { createFontExplorerState } from './state/appState.ts';
@@ -558,16 +563,15 @@ export function App() {
             <Switch
               checked={fisheyeEnabled()}
               onChange={setFisheyeEnabled}
-              class='flex w-full cursor-pointer items-center pr-1.5 hover:bg-[#efefef]'
+              class='flex w-full items-center pr-1.5 hover:bg-[#efefef]'
             >
-              <Switch.Label class='flex flex-1 cursor-pointer items-center gap-1.5 py-1.5 pr-2 pl-1.5 font-inter text-xs font-medium text-black select-none'>
+              <SwitchLabel class='flex flex-1 items-center gap-1.5 py-1.5 pr-2 pl-1.5'>
                 <FisheyeIcon />
                 <span>Fisheye</span>
-              </Switch.Label>
-              <Switch.Input class='sr-only' />
-              <Switch.Control class='inline-flex h-[14px] w-[26px] shrink-0 cursor-pointer items-center bg-[#d4d4d4] p-[2px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black data-[checked]:bg-black'>
-                <Switch.Thumb class='block size-[10px] bg-white transition-transform duration-150 data-[checked]:translate-x-[12px]' />
-              </Switch.Control>
+              </SwitchLabel>
+              <SwitchControl>
+                <SwitchThumb />
+              </SwitchControl>
             </Switch>
           </div>
 
@@ -718,6 +722,7 @@ export function App() {
                   selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
                   fisheyeEnabled={fisheyeEnabled()}
+                  dockSide={effectiveDock()}
                   onSelectFont={explorer.selectFromMap}
                   onHoverFont={setHoveredFont}
                   onClearSelection={explorer.clearSelection}

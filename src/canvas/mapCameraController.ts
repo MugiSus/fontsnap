@@ -63,6 +63,12 @@ export class MapCameraController {
   private prevGridCols = 0;
   private prevGridRows = 0;
   private hasInitialized = false;
+  private lastViewportRect: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null = null;
 
   // Navigation state
   private mode: NavigationMode = 'idle';
@@ -122,7 +128,42 @@ export class MapCameraController {
     this.prevGridCols = cols;
     this.prevGridRows = rows;
     this.hasInitialized = true;
+    this.lastViewportRect = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
     this.cb.onRenderNeeded();
+  }
+
+  /**
+   * Keeps world coordinates visually anchored on screen when the canvas grows
+   * or shrinks from its top/left edges (e.g. hiding/showing a left-docked panel
+   * or top toolbar), while avoiding compensation on pure side-to-side swaps
+   * where the canvas dimensions do not change.
+   */
+  handleViewportChange(rect: DOMRect): void {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    if (this.hasInitialized && this.lastViewportRect) {
+      const sizeChanged =
+        Math.abs(rect.width - this.lastViewportRect.width) > 0.5 ||
+        Math.abs(rect.height - this.lastViewportRect.height) > 0.5;
+      if (sizeChanged) {
+        const dx = rect.left - this.lastViewportRect.left;
+        const dy = rect.top - this.lastViewportRect.top;
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+          this.camX += dx / this.zoom;
+          this.camY += dy / this.zoom;
+        }
+      }
+    }
+    this.lastViewportRect = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
   }
 
   syncGridDimensions(nextCols: number, nextRows: number): void {
@@ -504,7 +545,15 @@ export class MapCameraController {
 
     this.pinchStartDist = 0;
     this.pendingTap = false;
-    this.endNavigation(true);
+    const wasCrosshair = this.crosshairActive;
+    this.endNavigation(false);
+    if (!wasCrosshair && e.pointerType !== 'touch') {
+      this.cb.onHoverCellChange(
+        this.isInsideCanvas(e.clientX, e.clientY)
+          ? this.screenToCell(e.clientX, e.clientY)
+          : null,
+      );
+    }
   }
 
   handlePointerLeave(): void {

@@ -881,13 +881,12 @@ export class PromoWebGLRenderer {
     const rightText = 'Google Fonts';
 
     const fontStart =
-      "400 96px 'Arimo Variable', 'Arimo', ui-sans-serif, sans-serif";
-    const fontEnd =
-      "700 96px 'Arimo Variable', 'Arimo', ui-sans-serif, sans-serif";
+      "400 96px 'Inter Variable', 'Inter', system-ui, sans-serif";
+    const fontEnd = "700 96px 'Inter Variable', 'Inter', system-ui, sans-serif";
     const fontCross =
-      "400 84px 'Arimo Variable', 'Arimo', ui-sans-serif, sans-serif";
+      "300 88px 'Inter Variable', 'Inter', system-ui, sans-serif";
     const fontRight =
-      "400 96px 'Arimo Variable', 'Arimo', ui-sans-serif, sans-serif";
+      "400 96px 'Inter Variable', 'Inter', system-ui, sans-serif";
 
     ctx.font = fontStart;
     const wStart = ctx.measureText(startWord).width;
@@ -1045,7 +1044,7 @@ export class PromoWebGLRenderer {
     // Bake crisp, readable full font family name into the bottom strip of every tile
     const nameFontPx = Math.max(11, Math.round(tilePx * 0.122));
     ctx.globalAlpha = 0.88;
-    ctx.font = `400 ${nameFontPx}px 'Arimo Variable', 'Arimo', ui-sans-serif, sans-serif`;
+    ctx.font = `500 ${nameFontPx}px 'Inter Variable', 'Inter', system-ui, sans-serif`;
     drawCenteredCanvasText(
       ctx,
       font.family,

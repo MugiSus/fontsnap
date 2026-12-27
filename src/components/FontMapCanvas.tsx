@@ -39,6 +39,7 @@ export interface FontMapCanvasProps {
   selectedClusterId: number;
   focusRequest: FocusRequest | null;
   fisheyeEnabled?: boolean;
+  dockSide?: string;
   onSelectFont: (
     font: FontVariant,
     options?: { allowToggle?: boolean },
@@ -57,6 +58,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let currentMapWeight: WeightStep = 400;
   let hoveredFontIndex = -1;
   let isKeyboardFocus = false;
+  let lastInputWasKeyboard = false;
   const fisheye = new DualFisheyeController();
 
   const [isNavigating, setIsNavigating] = createSignal(false);
@@ -182,7 +184,20 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     return props.fonts.length > 0 ? 0 : -1;
   }
 
+  function isCanvasFocusVisible(): boolean {
+    if (!canvasRef) return false;
+    try {
+      return canvasRef.matches(':focus-visible');
+    } catch {
+      return true;
+    }
+  }
+
   function handleCanvasFocus(): void {
+    if (!lastInputWasKeyboard || !isCanvasFocusVisible()) {
+      isKeyboardFocus = false;
+      return;
+    }
     isKeyboardFocus = true;
     const idx = resolveInitialKeyboardIndex();
     if (idx >= 0) {
@@ -348,6 +363,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
     if (!camera.isInitialized()) {
       camera.fitToGrid();
+    } else {
+      camera.handleViewportChange(rect);
     }
     // Resizing a WebGL canvas immediately clears its drawing buffer to black;
     // render synchronously in the same frame so dock/window resizes never flash black.
@@ -686,6 +703,13 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
   });
 
+  // Keep viewport origin tracking in sync across dock swaps (e.g. left <-> right)
+  createEffect(() => {
+    void props.dockSide;
+    if (!containerRef) return;
+    camera.handleViewportChange(containerRef.getBoundingClientRect());
+  });
+
   // Wake animation loop whenever fisheye inputs (toggle, navigation, selection) change
   createEffect(() => {
     void props.fisheyeEnabled;
@@ -717,8 +741,35 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     const preventSafariGesture = (e: Event) => {
       e.preventDefault();
     };
-    const onWheel = (e: WheelEvent) => camera.handleWheel(e);
+    const onWheel = (e: WheelEvent) => {
+      isKeyboardFocus = false;
+      lastInputWasKeyboard = false;
+      camera.handleWheel(e);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        e.key === 'Shift' ||
+        e.key === 'Control' ||
+        e.key === 'Alt' ||
+        e.key === 'Meta'
+      ) {
+        return;
+      }
+      lastInputWasKeyboard = true;
+    };
+    const onWindowPointerDown = () => {
+      lastInputWasKeyboard = false;
+    };
 
+    window.addEventListener('keydown', onWindowKeyDown, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('pointerdown', onWindowPointerDown, {
+      capture: true,
+      passive: true,
+    });
     canvasRef?.addEventListener('wheel', onWheel, { passive: false });
     canvasRef?.addEventListener('gesturestart', preventSafariGesture, {
       passive: false,
@@ -756,6 +807,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       camera.dispose();
       ro.disconnect();
       unsubFonts();
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+      window.removeEventListener('pointerdown', onWindowPointerDown, true);
       canvasRef?.removeEventListener('wheel', onWheel);
       canvasRef?.removeEventListener('gesturestart', preventSafariGesture);
       canvasRef?.removeEventListener('gesturechange', preventSafariGesture);

@@ -577,10 +577,10 @@ export function PromoStudio() {
         renderer.setFonts(fonts, gridCols, gridRows);
         void Promise.all([
           document.fonts.load(
-            "400 96px 'Arimo Variable'",
+            "400 96px 'Inter Variable'",
             'UMAPt-SNE×GoogleFonts',
           ),
-          document.fonts.load("700 96px 'Arimo Variable'", 'ShuffleSnap'),
+          document.fonts.load("700 96px 'Inter Variable'", 'ShuffleSnap'),
           document.fonts.ready,
         ]).then(() => {
           renderer?.refreshTitleOverlay();

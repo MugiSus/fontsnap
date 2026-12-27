@@ -281,8 +281,9 @@ export class DualFisheyeController {
           : 'none';
 
     if (mapLayoutChanged) {
-      // Whole grid rearranged (e.g. weight switch): drop stale fade-out and ease in fresh
+      // Whole grid rearranged (e.g. weight switch): drop stale lenses and ease in fresh
       resetLensState(this.lens3);
+      resetLensState(this.lens2);
       resetLensState(this.lens1);
     }
 

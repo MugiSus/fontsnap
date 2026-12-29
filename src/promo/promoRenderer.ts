@@ -62,8 +62,8 @@ void main() {
 }
 `;
 
-// Subdivided cell mesh (6x6 quads = 72 triangles) so cells curve smoothly under the fisheye lens!
-const CELL_SUBDIV = 6;
+// Subdivided cell mesh (10x10 quads) so cells curve smoothly under the fisheye lens
+const CELL_SUBDIV = 10;
 
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -97,7 +97,7 @@ out float vClusterId;
 out vec3 vClusterColor;
 out float vHiResSlot;
 out float vIsFallback;
-out float vCellPx;
+out vec2 vCellSpan;
 out float vGlyphPx;
 out float vLocalMorph;
 out float vLensBoost;
@@ -163,7 +163,6 @@ void main() {
   vec2 wB = applyLens(cellCenterPx + vec2(0.0, halfSize), lensCenterPx, radiusPx, k, uLensFalloff, uLensMode);
   float spanX = length(wR - wL);
   float spanY = length(wB - wT);
-  float effCellPx = max(spanX, spanY);
   float glyphBoxPx = max(4.0, min(spanX, spanY));
   vec2 glyphUv = (uLensMode > 1.5 || k <= 0.0005)
     ? aQuadPos
@@ -186,7 +185,7 @@ void main() {
   vClusterColor = aClusterColor;
   vHiResSlot = aDynamicMeta.x;
   vIsFallback = aDynamicMeta.y;
-  vCellPx = effCellPx;
+  vCellSpan = vec2(spanX, spanY);
   vGlyphPx = glyphBoxPx;
   vLocalMorph = m;
   vLensBoost = lensBoost;
@@ -218,7 +217,7 @@ in float vClusterId;
 in vec3 vClusterColor;
 in float vHiResSlot;
 in float vIsFallback;
-in float vCellPx;
+in vec2 vCellSpan;
 in float vGlyphPx;
 in float vLocalMorph;
 in float vLensBoost;
@@ -260,6 +259,31 @@ float roundedBoxSdf(vec2 p, vec2 b, float r) {
   return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
+vec3 mixGamma(vec3 a, vec3 b, float t) {
+  return sqrt(mix(a * a, b * b, t));
+}
+
+float sampleBadge(vec2 uv, float cid, float swatchPhys) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+  float bRow = floor(cid / 16.0);
+  float bCol = cid - bRow * 16.0;
+  float pad = 0.5 / 64.0;
+  vec2 tileScale = vec2(1.0 / 16.0, 1.0 / 8.0);
+  vec2 tileMin = (vec2(bCol, bRow) + vec2(pad)) * tileScale;
+  vec2 tileMax = (vec2(bCol + 1.0, bRow + 1.0) - vec2(pad)) * tileScale;
+  vec2 baseUv = clamp((vec2(bCol, bRow) + uv) * tileScale, tileMin, tileMax);
+  if (swatchPhys < 64.0 * 0.85) {
+    float ratio = clamp(64.0 / max(swatchPhys, 1.0), 1.0, 4.0);
+    vec2 stepUv = (0.35 * ratio / 64.0) * tileScale;
+    float a0 = texture(uBadgeAtlas, clamp(baseUv + vec2( stepUv.x * 0.4,  stepUv.y), tileMin, tileMax)).r;
+    float a1 = texture(uBadgeAtlas, clamp(baseUv + vec2(-stepUv.x,  stepUv.y * 0.4), tileMin, tileMax)).r;
+    float a2 = texture(uBadgeAtlas, clamp(baseUv + vec2(-stepUv.x * 0.4, -stepUv.y), tileMin, tileMax)).r;
+    float a3 = texture(uBadgeAtlas, clamp(baseUv + vec2( stepUv.x, -stepUv.y * 0.4), tileMin, tileMax)).r;
+    return 0.25 * (a0 + a1 + a2 + a3);
+  }
+  return texture(uBadgeAtlas, baseUv).r;
+}
+
 void main() {
   // Morph shape from circular dot (r = 0.5) -> sharp Swiss grid cell (r = 0.0)
   float shapeT = smoothstep(0.18, 0.92, vLocalMorph);
@@ -268,8 +292,8 @@ void main() {
 
   vec2 centeredUv = vUv - vec2(0.5);
   float sdf = roundedBoxSdf(centeredUv, vec2(halfExtent), cornerRadius);
-  float aa = max(1.0 / max(vCellPx, 4.0), 0.015);
-  float shapeMask = 1.0 - smoothstep(-aa, aa, sdf);
+  float sdfGrad = max(length(vec2(dFdx(sdf), dFdy(sdf))), 1e-5);
+  float shapeMask = clamp(0.5 - sdf / sdfGrad, 0.0, 1.0);
 
   if (shapeMask < 0.004) {
     discard;
@@ -285,14 +309,22 @@ void main() {
 
   vec3 tileSurface = mix(dotColor, tintedTileBg, smoothstep(0.20, 0.78, vLocalMorph));
 
-  // Screen-space anti-aliased grid border using fwidth() so curved fisheye lines stay crisp & uniform (>= 1px)
+  // True Euclidean screen-space anti-aliased grid border so curved/diagonal lines stay uniform at all angles
   float borderReveal = smoothstep(0.55, 0.95, vLocalMorph);
-  vec2 fw = max(fwidth(vUv), vec2(1e-5));
-  vec2 distToEdgePx = min(vUv, vec2(1.0) - vUv) / fw;
-  float minEdgePx = min(distToEdgePx.x, distToEdgePx.y);
+  vec2 dUvDx = dFdx(vUv);
+  vec2 dUvDy = dFdy(vUv);
+  float pxPerU = inversesqrt(max(dUvDx.x * dUvDx.x + dUvDy.x * dUvDy.x, 1e-12));
+  float pxPerV = inversesqrt(max(dUvDx.y * dUvDx.y + dUvDy.y * dUvDy.y, 1e-12));
+  float distLeftPx = abs(vUv.x) * pxPerU;
+  float distRightPx = abs(1.0 - vUv.x) * pxPerU;
+  float distTopPx = abs(vUv.y) * pxPerV;
+  float distBottomPx = abs(1.0 - vUv.y) * pxPerV;
   // Shared seam across adjacent cells: 0.65px..0.85px per side => ~1.3px..1.7px uniform anti-aliased hairline
   float halfBorderPx = mix(0.65, 0.85, vLensBoost);
-  float borderMask = (1.0 - smoothstep(halfBorderPx - 0.5, halfBorderPx + 0.5, minEdgePx)) * borderReveal;
+  float borderLimit = halfBorderPx + 0.5;
+  float covH = clamp(clamp(borderLimit - distLeftPx, 0.0, 1.0) + clamp(borderLimit - distRightPx, 0.0, 1.0), 0.0, 1.0);
+  float covV = clamp(clamp(borderLimit - distTopPx, 0.0, 1.0) + clamp(borderLimit - distBottomPx, 0.0, 1.0), 0.0, 1.0);
+  float borderMask = (1.0 - (1.0 - covH) * (1.0 - covV)) * borderReveal;
 
   vec3 borderColor = mix(
     vec3(0.24, 0.25, 0.30),
@@ -302,33 +334,33 @@ void main() {
 
   vec3 cellColor = tileSurface;
 
-  // Signature FontSnap top-left cluster color swatch (with 2-letter badge when magnified)
-  vec2 localPx = vUv * vCellPx;
+  // Signature FontSnap top-left cluster color swatch (with analytically anti-aliased edges)
+  float minSpan = min(vCellSpan.x, vCellSpan.y);
   float swatchReveal = smoothstep(0.55, 0.98, vLocalMorph) * uClusterAlpha;
-  float swatchRatio = mix(0.42, 0.24, smoothstep(14.0, 52.0, vCellPx));
-  float swatchSize = (vCellPx >= 5.0) ? clamp(vCellPx * swatchRatio, 2.5, 34.0) : 0.0;
-  if (
-    swatchReveal > 0.01 &&
-    swatchSize > 0.0 &&
-    localPx.x < swatchSize &&
-    localPx.y < swatchSize
-  ) {
-    vec3 swatchColor = mix(cellColor, vClusterColor, swatchReveal);
-    if (swatchSize >= 15.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
-      vec2 badgeUv = localPx / swatchSize;
-      float cid = floor(vClusterId + 0.5);
-      float bRow = floor(cid / 16.0);
-      float bCol = cid - bRow * 16.0;
-      vec2 atlasUv = vec2((bCol + badgeUv.x) / 16.0, (bRow + badgeUv.y) / 8.0);
-      float badgeAlpha = texture(uBadgeAtlas, atlasUv).r;
-      swatchColor = mix(swatchColor, vec3(1.0), badgeAlpha * swatchReveal);
+  float swatchRatio = mix(0.42, 0.24, smoothstep(14.0, 52.0, minSpan));
+  float swatchSize = (minSpan >= 5.0) ? clamp(minSpan * swatchRatio, 2.5, 34.0) : 0.0;
+  if (swatchReveal > 0.01 && swatchSize > 0.0) {
+    vec2 safeSpan = max(vCellSpan, vec2(1.0));
+    float swatchU1 = min(1.0, swatchSize / safeSpan.x);
+    float swatchV1 = min(1.0, swatchSize / safeSpan.y);
+    float covSwatchR = clamp((swatchU1 - vUv.x) * pxPerU + 0.5, 0.0, 1.0);
+    float covSwatchB = clamp((swatchV1 - vUv.y) * pxPerV + 0.5, 0.0, 1.0);
+    float swatchMask = covSwatchR * covSwatchB * swatchReveal;
+    if (swatchMask > 0.004) {
+      vec3 swatchColor = vClusterColor;
+      if (swatchSize >= 15.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
+        vec2 badgeUv = vec2(vUv.x / max(swatchU1, 1e-5), vUv.y / max(swatchV1, 1e-5));
+        float cid = floor(vClusterId + 0.5);
+        float badgeAlpha = sampleBadge(badgeUv, cid, swatchSize);
+        swatchColor = mix(swatchColor, vec3(1.0), badgeAlpha);
+      }
+      cellColor = mixGamma(cellColor, swatchColor, swatchMask);
     }
-    cellColor = swatchColor;
   }
 
   // Blend anti-aliased grid border cleanly on top of tile & swatch edges
   if (borderMask > 0.004) {
-    cellColor = mix(cellColor, borderColor, borderMask * 0.95);
+    cellColor = mixGamma(cellColor, borderColor, borderMask * 0.95);
   }
 
   // Sample unwarped font glyph (+ baked crisp full font name in bottom strip when cell is large enough)

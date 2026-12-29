@@ -128,6 +128,7 @@ export class WebGLFontMapRenderer {
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
   private readonly quadVbo: WebGLBuffer;
+  private readonly quadIbo: WebGLBuffer;
   private readonly staticInstanceVbo: WebGLBuffer;
   private readonly hiResSlotVbo: WebGLBuffer;
 
@@ -172,8 +173,11 @@ export class WebGLFontMapRenderer {
   private readonly uFisheye2Center: WebGLUniformLocation | null;
   private readonly uFisheye3Strength: WebGLUniformLocation | null;
   private readonly uFisheye3Center: WebGLUniformLocation | null;
-  private readonly quadVertexCount: number;
-  private readonly shadowVertexCount: number;
+  private readonly flatQuadIndexCount: number;
+  private readonly flatShadowIndexCount: number;
+  private readonly fisheyeQuadIndexOffset: number;
+  private readonly fisheyeQuadIndexCount: number;
+  private readonly fisheyeShadowIndexCount: number;
 
   // Per-font state
   private fontCount = 0;
@@ -195,13 +199,15 @@ export class WebGLFontMapRenderer {
 
     const vao = gl.createVertexArray();
     const quadVbo = gl.createBuffer();
+    const quadIbo = gl.createBuffer();
     const staticInstanceVbo = gl.createBuffer();
     const hiResSlotVbo = gl.createBuffer();
-    if (!vao || !quadVbo || !staticInstanceVbo || !hiResSlotVbo) {
+    if (!vao || !quadVbo || !quadIbo || !staticInstanceVbo || !hiResSlotVbo) {
       throw new Error('Failed to allocate WebGL2 buffers');
     }
     this.vao = vao;
     this.quadVbo = quadVbo;
+    this.quadIbo = quadIbo;
     this.staticInstanceVbo = staticInstanceVbo;
     this.hiResSlotVbo = hiResSlotVbo;
 
@@ -271,29 +277,84 @@ export class WebGLFontMapRenderer {
 
     gl.bindVertexArray(this.vao);
 
-    const subdiv = 6;
+    // Indexed 10x10 subdivided unit quad (121 shared vertices -> smoother curved
+    // fisheye edges with fewer vertex shader invocations than unindexed 6x6), plus
+    // 2 extra vertices for extruded prism shadow bevel corners in Pass 1.
+    const subdiv = 10;
+    const rowStride = subdiv + 1;
     const verts: number[] = [];
-    for (let y = 0; y < subdiv; y++) {
-      const v0 = y / subdiv;
-      const v1 = (y + 1) / subdiv;
-      for (let x = 0; x < subdiv; x++) {
-        const u0 = x / subdiv;
-        const u1 = (x + 1) / subdiv;
-        verts.push(u0, v0, u1, v0, u0, v1);
-        verts.push(u1, v0, u1, v1, u0, v1);
+    for (let y = 0; y <= subdiv; y++) {
+      const v = y / subdiv;
+      for (let x = 0; x <= subdiv; x++) {
+        verts.push(x / subdiv, v);
       }
     }
-    this.quadVertexCount = verts.length / 2;
-    // Append 2 triangles for extruded prism shadow corners in Pass 1:
     // (2, 0) maps to front top-right corner; (0, 2) maps to front bottom-left corner.
-    verts.push(2, 0, 1, 0, 0, 0);
-    verts.push(0, 2, 0, 0, 0, 1);
-    this.shadowVertexCount = verts.length / 2;
+    const frontTopRightIdx = verts.length / 2;
+    verts.push(2, 0);
+    const frontBottomLeftIdx = verts.length / 2;
+    verts.push(0, 2);
+
+    const topLeftIdx = 0;
+    const topRightIdx = subdiv;
+    const bottomLeftIdx = subdiv * rowStride;
+    const bottomRightIdx = subdiv * rowStride + subdiv;
+    const centerIdx = (subdiv / 2) * rowStride + subdiv / 2;
+
+    const indices: number[] = [];
+    // Range 1: Fast 2-triangle flat quad (6 indices) + 2 shadow bevel triangles (12 total)
+    indices.push(
+      topLeftIdx,
+      topRightIdx,
+      bottomLeftIdx,
+      topRightIdx,
+      bottomRightIdx,
+      bottomLeftIdx,
+    );
+    this.flatQuadIndexCount = 6;
+    indices.push(
+      frontTopRightIdx,
+      topRightIdx,
+      centerIdx,
+      frontBottomLeftIdx,
+      centerIdx,
+      bottomLeftIdx,
+    );
+    this.flatShadowIndexCount = 12;
+
+    // Range 2: Curved 10x10 fisheye mesh (600 indices) + 2 shadow bevel triangles (606 total)
+    this.fisheyeQuadIndexOffset = indices.length;
+    for (let y = 0; y < subdiv; y++) {
+      for (let x = 0; x < subdiv; x++) {
+        const i00 = y * rowStride + x;
+        const i10 = i00 + 1;
+        const i01 = i00 + rowStride;
+        const i11 = i01 + 1;
+        indices.push(i00, i10, i01, i10, i11, i01);
+      }
+    }
+    this.fisheyeQuadIndexCount = indices.length - this.fisheyeQuadIndexOffset;
+    indices.push(
+      frontTopRightIdx,
+      topRightIdx,
+      centerIdx,
+      frontBottomLeftIdx,
+      centerIdx,
+      bottomLeftIdx,
+    );
+    this.fisheyeShadowIndexCount = indices.length - this.fisheyeQuadIndexOffset;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
+    gl.bufferData(
+      gl.ELEMENT_ARRAY_BUFFER,
+      new Uint16Array(indices),
+      gl.STATIC_DRAW,
+    );
 
     // Static per-instance stride = 8 floats (32 bytes): [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b]
     gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
@@ -371,8 +432,22 @@ export class WebGLFontMapRenderer {
         col >= 0 &&
         col < gridCols &&
         gridIndex[(row - 1) * gridCols + col] >= 0;
+      const hasRightNeighbor =
+        col + 1 < gridCols &&
+        row >= 0 &&
+        row < gridRows &&
+        gridIndex[row * gridCols + (col + 1)] >= 0;
+      const hasBottomNeighbor =
+        row + 1 < gridRows &&
+        col >= 0 &&
+        col < gridCols &&
+        gridIndex[(row + 1) * gridCols + col] >= 0;
 
-      const borderFlags = (hasLeftNeighbor ? 0 : 1) | (hasTopNeighbor ? 0 : 2);
+      const borderFlags =
+        (hasLeftNeighbor ? 0 : 1) |
+        (hasTopNeighbor ? 0 : 2) |
+        (hasRightNeighbor ? 0 : 4) |
+        (hasBottomNeighbor ? 0 : 8);
       const color = f.clusterColor ?? [0, 0, 0];
 
       const off = i * STATIC_INSTANCE_FLOATS;
@@ -829,21 +904,35 @@ export class WebGLFontMapRenderer {
       state.fisheye3CenterY ?? state.heightCss * 0.5,
     );
 
+    const hasFisheye =
+      (state.fisheyeStrength ?? 0) > 0.001 ||
+      (state.fisheye2Strength ?? 0) > 0.001 ||
+      (state.fisheye3Strength ?? 0) > 0.001;
+    const indexByteOffset = hasFisheye ? this.fisheyeQuadIndexOffset * 2 : 0;
+    const shadowCount = hasFisheye
+      ? this.fisheyeShadowIndexCount
+      : this.flatShadowIndexCount;
+    const quadCount = hasFisheye
+      ? this.fisheyeQuadIndexCount
+      : this.flatQuadIndexCount;
+
     // Pass 1: extruded prism bottom-right hard shadow in border color (#B0B0B0)
     gl.uniform1f(this.uShadowPass, 1.0);
-    gl.drawArraysInstanced(
+    gl.drawElementsInstanced(
       gl.TRIANGLES,
-      0,
-      this.shadowVertexCount,
+      shadowCount,
+      gl.UNSIGNED_SHORT,
+      indexByteOffset,
       this.fontCount,
     );
 
     // Pass 2: zero-gap cells on top (naturally occludes all interior shadow overlaps)
     gl.uniform1f(this.uShadowPass, 0.0);
-    gl.drawArraysInstanced(
+    gl.drawElementsInstanced(
       gl.TRIANGLES,
-      0,
-      this.quadVertexCount,
+      quadCount,
+      gl.UNSIGNED_SHORT,
+      indexByteOffset,
       this.fontCount,
     );
 
@@ -856,6 +945,7 @@ export class WebGLFontMapRenderer {
     if (this.hiResAtlasTex) gl.deleteTexture(this.hiResAtlasTex);
     gl.deleteTexture(this.badgeAtlasTex);
     gl.deleteBuffer(this.quadVbo);
+    gl.deleteBuffer(this.quadIbo);
     gl.deleteBuffer(this.staticInstanceVbo);
     gl.deleteBuffer(this.hiResSlotVbo);
     gl.deleteVertexArray(this.vao);

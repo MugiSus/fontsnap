@@ -19,7 +19,7 @@ layout(location = 0) in vec2 aQuadPos;
 // Per-instance static: (gridX, gridY)
 layout(location = 1) in vec2 aGridPos;
 // Per-instance static: (fontIndex, borderFlags, clusterId)
-// borderFlags: bit 0 = drawLeft (no left neighbor), bit 1 = drawTop (no top neighbor)
+// borderFlags: bit 0 = outerLeft, bit 1 = outerTop, bit 2 = outerRight, bit 3 = outerBottom
 layout(location = 2) in vec3 aFontMeta;
 // Per-instance static: AHC JzCzhz cluster color (sRGB [0..1])
 layout(location = 3) in vec3 aClusterColor;
@@ -49,7 +49,7 @@ out float vClusterId;
 out vec3 vClusterColor;
 out float vHiResSlot;
 out float vIsFallback;
-out float vCellPx;
+out vec2 vCellSpan;
 out float vGlyphPx;
 
 float evalFisheyeWeight(float r, float k, float falloff) {
@@ -115,7 +115,7 @@ void main() {
     vClusterColor = vec3(0.0);
     vHiResSlot = -1.0;
     vIsFallback = 0.0;
-    vCellPx = 0.0;
+    vCellSpan = vec2(0.0);
     vGlyphPx = 0.0;
     return;
   }
@@ -125,15 +125,16 @@ void main() {
 
   vec2 screenPos;
   vec2 glyphUv;
-  float effCellPx;
+  vec2 cellSpan;
   float glyphBoxPx;
   if (hasFisheye) {
     float radiusPx = max(uFisheyeRadiusPx, 1.0);
+    // Compute grid+quad before scaling so adjacent cells share bit-exact seam vertices.
     vec2 flatPos = isFrontTopRight
-      ? cellOrigin + vec2(cellPx, 0.0)
+      ? ((aGridPos + vec2(1.0, 0.0)) * uCellSize - uCam) * uZoom
       : (isFrontBottomLeft
-        ? cellOrigin + vec2(0.0, cellPx)
-        : rawOrigin + aQuadPos * cellPx);
+        ? ((aGridPos + vec2(0.0, 1.0)) * uCellSize - uCam) * uZoom
+        : ((aGridPos + aQuadPos) * uCellSize - uCam) * uZoom + vec2(shadowOffset));
     screenPos = applyTriFisheye(
       flatPos,
       radiusPx,
@@ -147,12 +148,12 @@ void main() {
     );
 
     if (isShadow) {
-      effCellPx = cellPx;
+      cellSpan = vec2(cellPx);
       glyphBoxPx = cellPx;
       glyphUv = vec2(0.0);
     } else {
       // Compute warped cell center and tightest isotropic inscribed square so glyphs stay 100% unwarped
-      vec2 cellCenter = rawOrigin + vec2(cellPx * 0.5);
+      vec2 cellCenter = ((aGridPos + vec2(0.5)) * uCellSize - uCam) * uZoom;
       float halfCell = cellPx * 0.5;
       vec2 warpedCenter = applyTriFisheye(cellCenter, radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
       vec2 wL = applyTriFisheye(cellCenter - vec2(halfCell, 0.0), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
@@ -161,7 +162,7 @@ void main() {
       vec2 wB = applyTriFisheye(cellCenter + vec2(0.0, halfCell), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
       float spanX = length(wR - wL);
       float spanY = length(wB - wT);
-      effCellPx = max(spanX, spanY);
+      cellSpan = vec2(spanX, spanY);
       // Never shrink font samples below the unwarped 1x cell size even in compressed peripheral cells
       glyphBoxPx = max(max(cellPx, 4.0), min(spanX, spanY));
       glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
@@ -181,8 +182,8 @@ void main() {
     } else {
       screenPos = mix(p0, p1, aQuadPos);
     }
-    effCellPx = p1.x - p0.x;
-    glyphBoxPx = effCellPx;
+    cellSpan = p1 - p0;
+    glyphBoxPx = min(cellSpan.x, cellSpan.y);
     glyphUv = aQuadPos;
   }
 
@@ -198,7 +199,7 @@ void main() {
   vClusterColor = aClusterColor;
   vHiResSlot = aDynamicMeta.x;
   vIsFallback = aDynamicMeta.y;
-  vCellPx = effCellPx;
+  vCellSpan = cellSpan;
   vGlyphPx = glyphBoxPx;
 }
 `;
@@ -234,10 +235,38 @@ in float vClusterId;
 in vec3 vClusterColor;
 in float vHiResSlot;
 in float vIsFallback;
-in float vCellPx;
+in vec2 vCellSpan;
 in float vGlyphPx;
 
 out vec4 outColor;
+
+// Approximate linear-light blend (gamma 2.0) to prevent dark-roping on diagonal AA edges.
+vec3 mixGamma(vec3 a, vec3 b, float t) {
+  return sqrt(mix(a * a, b * b, t));
+}
+
+// Tile-clamped 4-tap RGSS sampling for 64x64 cluster badge tiles.
+float sampleBadge(vec2 uv, float cid, float swatchPhys) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+  float bRow = floor(cid / 16.0);
+  float bCol = cid - bRow * 16.0;
+  float pad = 0.5 / 64.0;
+  vec2 tileScale = vec2(1.0 / 16.0, 1.0 / 8.0);
+  vec2 tileMin = (vec2(bCol, bRow) + vec2(pad)) * tileScale;
+  vec2 tileMax = (vec2(bCol + 1.0, bRow + 1.0) - vec2(pad)) * tileScale;
+  vec2 baseUv = clamp((vec2(bCol, bRow) + uv) * tileScale, tileMin, tileMax);
+
+  if (swatchPhys < 64.0 * 0.85) {
+    float ratio = clamp(64.0 / max(swatchPhys, 1.0), 1.0, 4.0);
+    vec2 stepUv = (0.35 * ratio / 64.0) * tileScale;
+    float a0 = texture(uBadgeAtlas, clamp(baseUv + vec2( stepUv.x * 0.4,  stepUv.y), tileMin, tileMax)).r;
+    float a1 = texture(uBadgeAtlas, clamp(baseUv + vec2(-stepUv.x,  stepUv.y * 0.4), tileMin, tileMax)).r;
+    float a2 = texture(uBadgeAtlas, clamp(baseUv + vec2(-stepUv.x * 0.4, -stepUv.y), tileMin, tileMax)).r;
+    float a3 = texture(uBadgeAtlas, clamp(baseUv + vec2( stepUv.x, -stepUv.y * 0.4), tileMin, tileMax)).r;
+    return 0.25 * (a0 + a1 + a2 + a3);
+  }
+  return texture(uBadgeAtlas, baseUv).r;
+}
 
 vec4 catmullRomWeights(float t) {
   float t2 = t * t;
@@ -378,83 +407,108 @@ void main() {
   vec3 fg = isSelected ? vec3(1.0) : vec3(0.0);
   vec3 borderColor = vec3(0.6902);
 
-  // Crisp 1px borders: right & bottom on every cell, plus left/top wherever there is no adjacent cell
   float dprSafe = max(uDpr, 1.0);
-  vec2 localPx = vUv * vCellPx;
-  vec2 localPhys = localPx * dprSafe;
-  float cellPhys = vCellPx * dprSafe;
   float phys1 = max(1.0, floor(1.0 * dprSafe + 0.5));
   int flags = int(vBorderFlags + 0.5);
-  bool drawLeft = (flags & 1) != 0;
-  bool drawTop = (flags & 2) != 0;
+  bool outerLeft = (flags & 1) != 0;
+  bool outerTop = (flags & 2) != 0;
+  bool outerRight = (flags & 4) != 0;
+  bool outerBottom = (flags & 8) != 0;
 
-  float fisheyeBorderMask = 0.0;
-  bool onBorder = false;
-  if (uFisheyeStrength > 0.001 || uFisheye2Strength > 0.001 || uFisheye3Strength > 0.001) {
-    vec2 fw = max(fwidth(vUv), vec2(1e-5));
-    float minEdgePx = min((1.0 - vUv.x) / fw.x, (1.0 - vUv.y) / fw.y);
-    if (drawLeft) minEdgePx = min(minEdgePx, vUv.x / fw.x);
-    if (drawTop) minEdgePx = min(minEdgePx, vUv.y / fw.y);
-    fisheyeBorderMask = 1.0 - smoothstep(phys1 - 0.5, phys1 + 0.5, minEdgePx);
+  bool hasFisheye =
+    uFisheyeStrength > 0.001 ||
+    uFisheye2Strength > 0.001 ||
+    uFisheye3Strength > 0.001;
+
+  // True Euclidean screen-space pixel scale per UV axis (unlike L1 fwidth(), which
+  // makes 45-degree diagonal lines sqrt(2) thinner and distorts AA falloff).
+  vec2 dUvDx = dFdx(vUv);
+  vec2 dUvDy = dFdy(vUv);
+  float pxPerU = inversesqrt(max(dUvDx.x * dUvDx.x + dUvDy.x * dUvDy.x, 1e-12));
+  float pxPerV = inversesqrt(max(dUvDx.y * dUvDx.y + dUvDy.y * dUvDy.y, 1e-12));
+
+  // Perpendicular distance in physical pixels to each of the 4 cell edges.
+  // abs() keeps MSAA extrapolated edge pixels continuous across shared seams.
+  float distLeftPx = abs(vUv.x) * pxPerU;
+  float distRightPx = abs(1.0 - vUv.x) * pxPerU;
+  float distTopPx = abs(vUv.y) * pxPerV;
+  float distBottomPx = abs(1.0 - vUv.y) * pxPerV;
+
+  float borderMask = 0.0;
+  if (hasFisheye) {
+    // Symmetric centered border on interior seams (both neighbors draw half-width so
+    // borders are 100% continuous across polygon seams with 256-level AA on BOTH sides
+    // and constant integrated ink at every angle and subpixel phase).
+    // Outer perimeter edges have no neighbor, so they draw full-width inset (with MSAA
+    // anti-aliasing the outer silhouette against the background/shadow).
+    float halfCenterLimit = (phys1 + 1.0) * 0.5;
+    float outerInsetLimit = phys1 + 0.5;
+    float covL = clamp((outerLeft ? outerInsetLimit : halfCenterLimit) - distLeftPx, 0.0, 1.0);
+    float covR = clamp((outerRight ? outerInsetLimit : halfCenterLimit) - distRightPx, 0.0, 1.0);
+    float covT = clamp((outerTop ? outerInsetLimit : halfCenterLimit) - distTopPx, 0.0, 1.0);
+    float covB = clamp((outerBottom ? outerInsetLimit : halfCenterLimit) - distBottomPx, 0.0, 1.0);
+    float covH = clamp(covL + covR, 0.0, 1.0);
+    float covV = clamp(covT + covB, 0.0, 1.0);
+    borderMask = 1.0 - (1.0 - covH) * (1.0 - covV);
   } else {
-    onBorder =
-      localPhys.x >= cellPhys - phys1 ||
-      localPhys.y >= cellPhys - phys1 ||
-      (drawLeft && localPhys.x < phys1) ||
-      (drawTop && localPhys.y < phys1);
-  }
-
-  // Crisp 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
-  if (isHovered && uKeyboardFocus > 0.5) {
-    float ring = 2.0;
-    bool onFocusRing =
-      localPx.x < ring ||
-      localPx.y < ring ||
-      localPx.x >= vCellPx - ring ||
-      localPx.y >= vCellPx - ring;
-    if (onFocusRing) {
-      outColor = vec4(vec3(0.0), 1.0);
-      return;
-    }
-  }
-
-  if (!isSelected && onBorder) {
-    outColor = vec4(borderColor, 1.0);
-    return;
+    // Pixel-snapped flat mode: exact razor-sharp integer physical pixel borders
+    vec2 cellPhys = vCellSpan * dprSafe;
+    vec2 localPhys = vUv * cellPhys;
+    bool onBorder =
+      localPhys.x >= cellPhys.x - phys1 ||
+      localPhys.y >= cellPhys.y - phys1 ||
+      (outerLeft && localPhys.x < phys1) ||
+      (outerTop && localPhys.y < phys1);
+    borderMask = onBorder ? 1.0 : 0.0;
   }
 
   // Bold solid AHC cluster color square at top-left corner with white Libertinus Sans 2-letter badge.
   // Stays a modest 25% across normal zoom (44px..128px, capped at 32px), and only rises to 50% on deep zoom-out (< 44px).
-  float borderCss = phys1 / dprSafe;
-  float swatchLeft = (!isSelected && drawLeft) ? borderCss : 0.0;
-  float swatchTop = (!isSelected && drawTop) ? borderCss : 0.0;
-  float swatchRatio = mix(0.50, 0.25, smoothstep(12.0, 44.0, vCellPx));
-  float swatchSize = (vCellPx >= 4.0)
-    ? clamp(vCellPx * swatchRatio, 2.0, 32.0)
+  float minSpan = min(vCellSpan.x, vCellSpan.y);
+  float swatchRatio = mix(0.50, 0.25, smoothstep(12.0, 44.0, minSpan));
+  float swatchSize = (minSpan >= 4.0)
+    ? clamp(minSpan * swatchRatio, 2.0, 32.0)
     : 0.0;
   vec3 cellBg = bg;
-  if (
-    swatchSize > 0.0 &&
-    localPx.x >= swatchLeft &&
-    localPx.x < swatchLeft + swatchSize &&
-    localPx.y >= swatchTop &&
-    localPx.y < swatchTop + swatchSize
-  ) {
-    vec3 swatchColor = mix(bg, vClusterColor, swatchOpacity);
-    if (swatchSize >= 16.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
-      vec2 badgeUv = (localPx - vec2(swatchLeft, swatchTop)) / swatchSize;
-      float cid = floor(vClusterId + 0.5);
-      float bRow = floor(cid / 16.0);
-      float bCol = cid - bRow * 16.0;
-      vec2 atlasUv = vec2((bCol + badgeUv.x) / 16.0, (bRow + badgeUv.y) / 8.0);
-      float badgeAlpha = texture(uBadgeAtlas, atlasUv).r;
-      // Keep white badge text crisp even on dimmed (0.1) swatches
-      swatchColor = mix(swatchColor, vec3(1.0), badgeAlpha);
+  if (swatchSize > 0.0) {
+    vec2 cellPhysSpan = max(vCellSpan * dprSafe, vec2(1.0));
+    float insetLeftPhys = hasFisheye
+      ? (outerLeft ? phys1 : phys1 * 0.5)
+      : (outerLeft ? phys1 : 0.0);
+    float insetTopPhys = hasFisheye
+      ? (outerTop ? phys1 : phys1 * 0.5)
+      : (outerTop ? phys1 : 0.0);
+    float swatchPhys = hasFisheye
+      ? (swatchSize * dprSafe)
+      : max(1.0, floor(swatchSize * dprSafe + 0.5));
+    float swatchU0 = insetLeftPhys / cellPhysSpan.x;
+    float swatchV0 = insetTopPhys / cellPhysSpan.y;
+    float swatchU1 = min(1.0, (insetLeftPhys + swatchPhys) / cellPhysSpan.x);
+    float swatchV1 = min(1.0, (insetTopPhys + swatchPhys) / cellPhysSpan.y);
+
+    // Analytically anti-alias the swatch's right & bottom edges in physical pixels.
+    // Top & left extend smoothly under the border so zero bg halo ever leaks between border & swatch.
+    float covSwatchR = clamp((swatchU1 - vUv.x) * pxPerU + 0.5, 0.0, 1.0);
+    float covSwatchB = clamp((swatchV1 - vUv.y) * pxPerV + 0.5, 0.0, 1.0);
+    float swatchMask = covSwatchR * covSwatchB;
+
+    if (swatchMask > 0.004) {
+      vec3 swatchColor = mix(bg, vClusterColor, swatchOpacity);
+      if (swatchSize >= 16.0 && vClusterId >= 0.0 && vClusterId < 128.0) {
+        vec2 badgeUv = vec2(
+          (vUv.x - swatchU0) / max(swatchU1 - swatchU0, 1e-5),
+          (vUv.y - swatchV0) / max(swatchV1 - swatchV0, 1e-5)
+        );
+        float cid = floor(vClusterId + 0.5);
+        float badgeAlpha = sampleBadge(badgeUv, cid, swatchPhys);
+        // Keep white badge text crisp even on dimmed (0.1) swatches
+        swatchColor = mix(swatchColor, vec3(1.0), badgeAlpha);
+      }
+      cellBg = mixGamma(bg, swatchColor, swatchMask);
     }
-    cellBg = swatchColor;
   }
 
-  float physCellPx = vGlyphPx * max(uDpr, 1.0);
+  float physCellPx = vGlyphPx * dprSafe;
   float alpha = 0.0;
 
   if (
@@ -487,9 +541,23 @@ void main() {
   }
 
   vec3 finalColor = mix(cellBg, fg, alpha * glyphOpacity);
-  if (!isSelected && fisheyeBorderMask > 0.004) {
-    finalColor = mix(finalColor, borderColor, fisheyeBorderMask);
+
+  // Blend anti-aliased grid border on top of all cells (including selected cell so
+  // both sides of every curved seam match borderColor with zero polygon-edge aliasing).
+  if (borderMask > 0.004) {
+    finalColor = mixGamma(finalColor, borderColor, borderMask);
   }
+
+  // Crisp anti-aliased 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
+  if (isHovered && uKeyboardFocus > 0.5) {
+    float ringPhys = max(2.0, floor(2.0 * dprSafe + 0.5));
+    float minEdgeDist = min(min(distLeftPx, distRightPx), min(distTopPx, distBottomPx));
+    float focusMask = clamp((ringPhys + 0.5) - minEdgeDist, 0.0, 1.0);
+    if (focusMask > 0.004) {
+      finalColor = mixGamma(finalColor, vec3(0.0), focusMask);
+    }
+  }
+
   outColor = vec4(finalColor, 1.0);
 }
 `;

@@ -632,7 +632,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     try {
       const gl = canvasRef.getContext('webgl2', {
         alpha: false,
-        antialias: false,
+        antialias: true,
         depth: false,
         stencil: false,
         powerPreference: 'high-performance',

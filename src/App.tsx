@@ -131,7 +131,6 @@ export function App() {
                   selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
                   fisheyeEnabled={layout.fisheyeEnabled()}
-                  dockSide={layout.effectiveDock()}
                   onSelectFont={explorer.selectFromMap}
                   onHoverFont={setHoveredFont}
                   onClearSelection={explorer.clearSelection}

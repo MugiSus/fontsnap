@@ -39,7 +39,6 @@ export interface FontMapCanvasProps {
   selectedClusterId: number;
   focusRequest: FocusRequest | null;
   fisheyeEnabled?: boolean;
-  dockSide?: string;
   onSelectFont: (
     font: FontVariant,
     options?: { allowToggle?: boolean },
@@ -374,8 +373,6 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
     if (!camera.isInitialized()) {
       camera.fitToGrid();
-    } else {
-      camera.handleViewportChange(rect);
     }
     // Resizing a WebGL canvas immediately clears its drawing buffer to black;
     // render synchronously in the same frame so dock/window resizes never flash black.
@@ -517,7 +514,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const widthCss = canvasRef.width / dpr;
     const heightCss = canvasRef.height / dpr;
-    const { camX, camY, zoom } = camera.getSnapshot();
+    const { camX, camY, zoom } = camera.getSnapshot(widthCss, heightCss);
 
     const sel = props.selectedSelection;
     const selectedIndex =
@@ -712,13 +709,6 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       const target = props.fonts[idx];
       if (target) camera.centerOnCell(target.gridX, target.gridY);
     }
-  });
-
-  // Keep viewport origin tracking in sync across dock swaps (e.g. left <-> right)
-  createEffect(() => {
-    void props.dockSide;
-    if (!containerRef) return;
-    camera.handleViewportChange(containerRef.getBoundingClientRect());
   });
 
   // Wake animation loop whenever fisheye inputs (toggle, navigation, selection) change

@@ -46,6 +46,11 @@ type NavigationMode = 'idle' | 'drag' | 'pinch';
  * Single Source of Truth for map camera coordinates, pointer/touch/wheel
  * gestures, and the viewport-navigation lifecycle.
  *
+ * Coordinates are stored as the world point at the viewport center
+ * `(centerX, centerY)` rather than the top-left corner, so resizing or
+ * re-docking the canvas always keeps the center of view anchored without
+ * stateful edge-delta compensation or path-dependent drift.
+ *
  * Touch vs Mouse separation:
  * - Touch gestures (1-finger drag, 2-finger pinch/pan) have no cursor hover,
  *   so they show the center crosshair, live-hover the viewport center cell,
@@ -57,18 +62,12 @@ export class MapCameraController {
   private readonly cb: MapCameraCallbacks;
   private readonly wheelClassifier = new WheelGestureClassifier();
 
-  private camX = 0;
-  private camY = 0;
+  private centerX = 0;
+  private centerY = 0;
   private zoom = 1.0;
   private prevGridCols = 0;
   private prevGridRows = 0;
   private hasInitialized = false;
-  private lastViewportRect: {
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null = null;
 
   // Navigation state
   private mode: NavigationMode = 'idle';
@@ -82,8 +81,8 @@ export class MapCameraController {
   private pendingTap = false;
   private dragStartX = 0;
   private dragStartY = 0;
-  private dragCamStartX = 0;
-  private dragCamStartY = 0;
+  private dragCenterStartX = 0;
+  private dragCenterStartY = 0;
 
   // Finger-locked pinch anchor
   private pinchStartDist = 0;
@@ -95,8 +94,19 @@ export class MapCameraController {
     this.cb = callbacks;
   }
 
-  getSnapshot(): CameraSnapshot {
-    return { camX: this.camX, camY: this.camY, zoom: this.zoom };
+  getSnapshot(viewportWidth?: number, viewportHeight?: number): CameraSnapshot {
+    let width = viewportWidth;
+    let height = viewportHeight;
+    if (width === undefined || height === undefined) {
+      const rect = this.cb.getCanvasRect();
+      width ??= rect?.width ?? 0;
+      height ??= rect?.height ?? 0;
+    }
+    return {
+      camX: this.centerX - width / (2 * this.zoom),
+      camY: this.centerY - height / (2 * this.zoom),
+      zoom: this.zoom,
+    };
   }
 
   isInitialized(): boolean {
@@ -121,49 +131,12 @@ export class MapCameraController {
       Math.min(MAX_ZOOM, rect.width / (desiredCols * BASE_CELL_SIZE)),
     );
 
-    const worldW = cols * BASE_CELL_SIZE;
-    const worldH = rows * BASE_CELL_SIZE;
-    this.camX = worldW / 2 - rect.width / (2 * this.zoom);
-    this.camY = worldH / 2 - rect.height / (2 * this.zoom);
+    this.centerX = (cols * BASE_CELL_SIZE) / 2;
+    this.centerY = (rows * BASE_CELL_SIZE) / 2;
     this.prevGridCols = cols;
     this.prevGridRows = rows;
     this.hasInitialized = true;
-    this.lastViewportRect = {
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
-    };
     this.cb.onRenderNeeded();
-  }
-
-  /**
-   * Keeps world coordinates visually anchored on screen when the canvas grows
-   * or shrinks from its top/left edges (e.g. hiding/showing a left-docked panel
-   * or top toolbar), while avoiding compensation on pure side-to-side swaps
-   * where the canvas dimensions do not change.
-   */
-  handleViewportChange(rect: DOMRect): void {
-    if (rect.width <= 0 || rect.height <= 0) return;
-    if (this.hasInitialized && this.lastViewportRect) {
-      const sizeChanged =
-        Math.abs(rect.width - this.lastViewportRect.width) > 0.5 ||
-        Math.abs(rect.height - this.lastViewportRect.height) > 0.5;
-      if (sizeChanged) {
-        const dx = rect.left - this.lastViewportRect.left;
-        const dy = rect.top - this.lastViewportRect.top;
-        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
-          this.camX += dx / this.zoom;
-          this.camY += dy / this.zoom;
-        }
-      }
-    }
-    this.lastViewportRect = {
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
-    };
   }
 
   syncGridDimensions(nextCols: number, nextRows: number): void {
@@ -179,31 +152,21 @@ export class MapCameraController {
       return;
     }
 
-    const rect = this.cb.getCanvasRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return;
-
     const prevWorldW = this.prevGridCols * BASE_CELL_SIZE;
     const prevWorldH = this.prevGridRows * BASE_CELL_SIZE;
     const nextWorldW = nextCols * BASE_CELL_SIZE;
     const nextWorldH = nextRows * BASE_CELL_SIZE;
 
-    const relCenterX = (this.camX + rect.width / (2 * this.zoom)) / prevWorldW;
-    const relCenterY = (this.camY + rect.height / (2 * this.zoom)) / prevWorldH;
-
-    this.camX = relCenterX * nextWorldW - rect.width / (2 * this.zoom);
-    this.camY = relCenterY * nextWorldH - rect.height / (2 * this.zoom);
+    this.centerX = (this.centerX / prevWorldW) * nextWorldW;
+    this.centerY = (this.centerY / prevWorldH) * nextWorldH;
     this.prevGridCols = nextCols;
     this.prevGridRows = nextRows;
     this.cb.onRenderNeeded();
   }
 
   centerOnCell(col: number, row: number): void {
-    const rect = this.cb.getCanvasRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return;
-    const cellCenterX = (col + 0.5) * BASE_CELL_SIZE;
-    const cellCenterY = (row + 0.5) * BASE_CELL_SIZE;
-    this.camX = cellCenterX - rect.width / (2 * this.zoom);
-    this.camY = cellCenterY - rect.height / (2 * this.zoom);
+    this.centerX = (col + 0.5) * BASE_CELL_SIZE;
+    this.centerY = (row + 0.5) * BASE_CELL_SIZE;
     this.cb.onRenderNeeded();
   }
 
@@ -217,6 +180,8 @@ export class MapCameraController {
 
     const viewW = rect.width / this.zoom;
     const viewH = rect.height / this.zoom;
+    const halfW = viewW / 2;
+    const halfH = viewH / 2;
     const margin = Math.min(BASE_CELL_SIZE * 0.5, viewW * 0.2, viewH * 0.2);
 
     const cellLeft = col * BASE_CELL_SIZE;
@@ -225,19 +190,19 @@ export class MapCameraController {
     const cellBottom = cellTop + BASE_CELL_SIZE;
 
     let moved = false;
-    if (cellLeft - margin < this.camX) {
-      this.camX = cellLeft - margin;
+    if (cellLeft - margin < this.centerX - halfW) {
+      this.centerX = cellLeft - margin + halfW;
       moved = true;
-    } else if (cellRight + margin > this.camX + viewW) {
-      this.camX = cellRight + margin - viewW;
+    } else if (cellRight + margin > this.centerX + halfW) {
+      this.centerX = cellRight + margin - halfW;
       moved = true;
     }
 
-    if (cellTop - margin < this.camY) {
-      this.camY = cellTop - margin;
+    if (cellTop - margin < this.centerY - halfH) {
+      this.centerY = cellTop - margin + halfH;
       moved = true;
-    } else if (cellBottom + margin > this.camY + viewH) {
-      this.camY = cellBottom + margin - viewH;
+    } else if (cellBottom + margin > this.centerY + halfH) {
+      this.centerY = cellBottom + margin - halfH;
       moved = true;
     }
 
@@ -247,17 +212,9 @@ export class MapCameraController {
   }
 
   zoomAtCenter(factor: number): void {
-    const rect = this.cb.getCanvasRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return;
     const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
     if (nextZoom === this.zoom) return;
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const worldX = this.camX + cx / this.zoom;
-    const worldY = this.camY + cy / this.zoom;
     this.zoom = nextZoom;
-    this.camX = worldX - cx / this.zoom;
-    this.camY = worldY - cy / this.zoom;
     this.cb.onRenderNeeded();
   }
 
@@ -268,11 +225,11 @@ export class MapCameraController {
     if (nextZoom === this.zoom) return;
     const worldX = (col + 0.5) * BASE_CELL_SIZE;
     const worldY = (row + 0.5) * BASE_CELL_SIZE;
-    const sx = (worldX - this.camX) * this.zoom;
-    const sy = (worldY - this.camY) * this.zoom;
+    const offsetX = (worldX - this.centerX) * this.zoom;
+    const offsetY = (worldY - this.centerY) * this.zoom;
     this.zoom = nextZoom;
-    this.camX = worldX - sx / this.zoom;
-    this.camY = worldY - sy / this.zoom;
+    this.centerX = worldX - offsetX / this.zoom;
+    this.centerY = worldY - offsetY / this.zoom;
     this.ensureCellVisible(col, row);
     this.cb.onRenderNeeded();
   }
@@ -307,8 +264,9 @@ export class MapCameraController {
             fisheye?.center3Y ?? rect.height * 0.5,
           )
         : { x: rawSx, y: rawSy };
-    const wx = this.camX + sx / this.zoom;
-    const wy = this.camY + sy / this.zoom;
+    const { camX, camY } = this.getSnapshot(rect.width, rect.height);
+    const wx = camX + sx / this.zoom;
+    const wy = camY + sy / this.zoom;
     const col = Math.floor(wx / BASE_CELL_SIZE);
     const row = Math.floor(wy / BASE_CELL_SIZE);
     if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
@@ -316,21 +274,12 @@ export class MapCameraController {
   }
 
   getViewportCenterCell(): GridCoord | null {
-    const rect = this.cb.getCanvasRect();
     const { cols, rows } = this.cb.getGridSize();
-    if (
-      !rect ||
-      rect.width === 0 ||
-      rect.height === 0 ||
-      cols === 0 ||
-      rows === 0
-    ) {
+    if (!this.hasInitialized || cols === 0 || rows === 0) {
       return null;
     }
-    const wx = this.camX + rect.width / (2 * this.zoom);
-    const wy = this.camY + rect.height / (2 * this.zoom);
-    const col = Math.floor(wx / BASE_CELL_SIZE);
-    const row = Math.floor(wy / BASE_CELL_SIZE);
+    const col = Math.floor(this.centerX / BASE_CELL_SIZE);
+    const row = Math.floor(this.centerY / BASE_CELL_SIZE);
     if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
     return { col, row };
   }
@@ -384,8 +333,8 @@ export class MapCameraController {
 
   private getPinchMetrics(): {
     dist: number;
-    midX: number;
-    midY: number;
+    offsetX: number;
+    offsetY: number;
   } | null {
     const rect = this.cb.getCanvasRect();
     if (this.activePointers.size < 2 || !rect) return null;
@@ -394,8 +343,8 @@ export class MapCameraController {
     const p1 = pts[1];
     return {
       dist: Math.hypot(p1.x - p0.x, p1.y - p0.y),
-      midX: (p0.x + p1.x) / 2 - rect.left,
-      midY: (p0.y + p1.y) / 2 - rect.top,
+      offsetX: (p0.x + p1.x) / 2 - rect.left - rect.width / 2,
+      offsetY: (p0.y + p1.y) / 2 - rect.top - rect.height / 2,
     };
   }
 
@@ -407,15 +356,15 @@ export class MapCameraController {
     }
     this.pinchStartDist = metrics.dist;
     this.pinchStartZoom = this.zoom;
-    this.pinchAnchorWorldX = this.camX + metrics.midX / this.zoom;
-    this.pinchAnchorWorldY = this.camY + metrics.midY / this.zoom;
+    this.pinchAnchorWorldX = this.centerX + metrics.offsetX / this.zoom;
+    this.pinchAnchorWorldY = this.centerY + metrics.offsetY / this.zoom;
   }
 
   private anchorDrag(clientX: number, clientY: number): void {
     this.dragStartX = clientX;
     this.dragStartY = clientY;
-    this.dragCamStartX = this.camX;
-    this.dragCamStartY = this.camY;
+    this.dragCenterStartX = this.centerX;
+    this.dragCenterStartY = this.centerY;
   }
 
   handlePointerDown(e: PointerEvent): void {
@@ -463,8 +412,8 @@ export class MapCameraController {
             this.pinchStartZoom * (metrics.dist / this.pinchStartDist),
           ),
         );
-        this.camX = this.pinchAnchorWorldX - metrics.midX / this.zoom;
-        this.camY = this.pinchAnchorWorldY - metrics.midY / this.zoom;
+        this.centerX = this.pinchAnchorWorldX - metrics.offsetX / this.zoom;
+        this.centerY = this.pinchAnchorWorldY - metrics.offsetY / this.zoom;
         this.enterOrUpdateNavigation('pinch', this.hasActiveTouchPointer());
       } else if (metrics && metrics.dist > 0) {
         this.anchorPinch();
@@ -480,8 +429,8 @@ export class MapCameraController {
         this.pendingTap = false;
       }
       if (!this.pendingTap) {
-        this.camX = this.dragCamStartX - dx / this.zoom;
-        this.camY = this.dragCamStartY - dy / this.zoom;
+        this.centerX = this.dragCenterStartX - dx / this.zoom;
+        this.centerY = this.dragCenterStartY - dy / this.zoom;
         this.enterOrUpdateNavigation('drag', this.hasActiveTouchPointer());
       }
       return;
@@ -590,21 +539,21 @@ export class MapCameraController {
     }
 
     if (action.type === 'pan') {
-      this.camX += action.dx / this.zoom;
-      this.camY += action.dy / this.zoom;
+      this.centerX += action.dx / this.zoom;
+      this.centerY += action.dy / this.zoom;
     } else {
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+      const offsetX = e.clientX - rect.left - rect.width / 2;
+      const offsetY = e.clientY - rect.top - rect.height / 2;
       const nextZoom = Math.max(
         MIN_ZOOM,
         Math.min(MAX_ZOOM, this.zoom * action.factor),
       );
       if (nextZoom !== this.zoom) {
-        const worldX = this.camX + mx / this.zoom;
-        const worldY = this.camY + my / this.zoom;
+        const worldX = this.centerX + offsetX / this.zoom;
+        const worldY = this.centerY + offsetY / this.zoom;
         this.zoom = nextZoom;
-        this.camX = worldX - mx / this.zoom;
-        this.camY = worldY - my / this.zoom;
+        this.centerX = worldX - offsetX / this.zoom;
+        this.centerY = worldY - offsetY / this.zoom;
       }
     }
 

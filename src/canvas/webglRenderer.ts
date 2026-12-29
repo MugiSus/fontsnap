@@ -4,6 +4,7 @@ import {
   resolveDisplayText,
 } from '../components/specimenModel.ts';
 import { glyphTileCache } from '../services/glyphTileCache.ts';
+import { MAP_FISHEYE_CUTOFF_R } from './fisheyeMath.ts';
 import { TileRasterizer } from './glyphAtlasRasterizer.ts';
 import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './webglShaders.ts';
 
@@ -18,10 +19,16 @@ const HIRES_TILES_PER_SIDE = 4; // 4x4 = 16 tiles per layer
 const HIRES_TILES_PER_LAYER = HIRES_TILES_PER_SIDE * HIRES_TILES_PER_SIDE;
 const HIRES_LAYER_PX = HIRES_TILE_PX * HIRES_TILES_PER_SIDE; // 2048
 const HIRES_LAYERS = 6; // 6 * 16 = 96 high-res 512px slots (24 MB VRAM)
-const RASTER_BUDGET_MS = 10.0;
+const RASTER_BUDGET_IDLE_MS = 8.0;
+const RASTER_BUDGET_INTERACTIVE_MS = 3.0;
+const INSTANCE_VBO_RING_SIZE = 3;
 
-const STATIC_INSTANCE_FLOATS = 8;
-const STATIC_INSTANCE_STRIDE = STATIC_INSTANCE_FLOATS * 4;
+// Unified per-instance layout (10 floats = 40 bytes):
+// [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b, hiResSlot, isFallback]
+const INSTANCE_FLOATS = 10;
+const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
+const HIRES_SLOT_OFFSET = 8;
+const FALLBACK_OFFSET = 9;
 
 // Cluster badge atlas: 16x8 = 128 slots of 64x64 R8 tiles (512 KB VRAM)
 const BADGE_TILE_PX = 64;
@@ -129,8 +136,8 @@ export class WebGLFontMapRenderer {
   private readonly vao: WebGLVertexArrayObject;
   private readonly quadVbo: WebGLBuffer;
   private readonly quadIbo: WebGLBuffer;
-  private readonly staticInstanceVbo: WebGLBuffer;
-  private readonly hiResSlotVbo: WebGLBuffer;
+  private readonly frameInstanceVbos: WebGLBuffer[];
+  private frameVboRingIdx = 0;
 
   private baseAtlasTex: WebGLTexture | null = null;
   private baseAtlasLayers = 0;
@@ -159,6 +166,7 @@ export class WebGLFontMapRenderer {
   private readonly uHoveredIndex: WebGLUniformLocation | null;
   private readonly uKeyboardFocus: WebGLUniformLocation | null;
   private readonly uShadowPass: WebGLUniformLocation | null;
+  private readonly uPassWarped: WebGLUniformLocation | null;
   private readonly uBaseTilesPerSide: WebGLUniformLocation | null;
   private readonly uBaseTilesPerLayer: WebGLUniformLocation | null;
   private readonly uHiResTilesPerSide: WebGLUniformLocation | null;
@@ -179,16 +187,25 @@ export class WebGLFontMapRenderer {
   private readonly fisheyeQuadIndexCount: number;
   private readonly fisheyeShadowIndexCount: number;
 
-  // Per-font state
+  // Per-font & grid state
   private fontCount = 0;
+  private gridIndex: Int32Array = new Int32Array(0);
+  private gridCols = 0;
+  private gridRows = 0;
   private currentPreviewText = '';
   private baseState = new Uint8Array(0);
+  private masterInstanceBuf = new Float32Array(0);
+  private frameInstanceBuf = new Float32Array(0);
+  private exposedShadowFlags = new Uint8Array(0);
+  private flatIdxScratch = new Int32Array(0);
+  private warpedIdxScratch = new Int32Array(0);
+  private shadowFlatIdxScratch = new Int32Array(0);
+  private shadowWarpedIdxScratch = new Int32Array(0);
 
   // Hi-res LRU upgrade state
   private frameCounter = 0;
   private hiResSlotOfFont = new Int32Array(0);
   private hiResDirty = new Uint8Array(0);
-  private hiResSlotFloatBuf = new Float32Array(0);
   private fontOfHiResSlot = new Int32Array(0);
   private hiResSlotLastUsed = new Uint32Array(0);
   private freeHiResSlots: number[] = [];
@@ -200,16 +217,19 @@ export class WebGLFontMapRenderer {
     const vao = gl.createVertexArray();
     const quadVbo = gl.createBuffer();
     const quadIbo = gl.createBuffer();
-    const staticInstanceVbo = gl.createBuffer();
-    const hiResSlotVbo = gl.createBuffer();
-    if (!vao || !quadVbo || !quadIbo || !staticInstanceVbo || !hiResSlotVbo) {
+    const frameInstanceVbos: WebGLBuffer[] = [];
+    for (let i = 0; i < INSTANCE_VBO_RING_SIZE; i++) {
+      const b = gl.createBuffer();
+      if (!b) throw new Error('Failed to allocate WebGL2 instance ring buffer');
+      frameInstanceVbos.push(b);
+    }
+    if (!vao || !quadVbo || !quadIbo) {
       throw new Error('Failed to allocate WebGL2 buffers');
     }
     this.vao = vao;
     this.quadVbo = quadVbo;
     this.quadIbo = quadIbo;
-    this.staticInstanceVbo = staticInstanceVbo;
-    this.hiResSlotVbo = hiResSlotVbo;
+    this.frameInstanceVbos = frameInstanceVbos;
 
     this.uResolution = gl.getUniformLocation(this.program, 'uResolution');
     this.uCam = gl.getUniformLocation(this.program, 'uCam');
@@ -227,6 +247,7 @@ export class WebGLFontMapRenderer {
     this.uHoveredIndex = gl.getUniformLocation(this.program, 'uHoveredIndex');
     this.uKeyboardFocus = gl.getUniformLocation(this.program, 'uKeyboardFocus');
     this.uShadowPass = gl.getUniformLocation(this.program, 'uShadowPass');
+    this.uPassWarped = gl.getUniformLocation(this.program, 'uPassWarped');
     this.uBaseTilesPerSide = gl.getUniformLocation(
       this.program,
       'uBaseTilesPerSide',
@@ -277,10 +298,9 @@ export class WebGLFontMapRenderer {
 
     gl.bindVertexArray(this.vao);
 
-    // Indexed 10x10 subdivided unit quad (121 shared vertices -> smoother curved
-    // fisheye edges with fewer vertex shader invocations than unindexed 6x6), plus
-    // 2 extra vertices for extruded prism shadow bevel corners in Pass 1.
-    const subdiv = 10;
+    // Indexed 8x8 subdivided unit quad (81 shared vertices, 128 tris) used ONLY for
+    // cells inside the finite-support fisheye cutoff; flat cells use the 2-triangle quad.
+    const subdiv = 8;
     const rowStride = subdiv + 1;
     const verts: number[] = [];
     for (let y = 0; y <= subdiv; y++) {
@@ -322,7 +342,7 @@ export class WebGLFontMapRenderer {
     );
     this.flatShadowIndexCount = 12;
 
-    // Range 2: Curved 10x10 fisheye mesh (600 indices) + 2 shadow bevel triangles (606 total)
+    // Range 2: Curved 8x8 fisheye mesh (384 indices) + 2 shadow bevel triangles (390 total)
     this.fisheyeQuadIndexOffset = indices.length;
     for (let y = 0; y < subdiv; y++) {
       for (let x = 0; x < subdiv; x++) {
@@ -356,24 +376,17 @@ export class WebGLFontMapRenderer {
       gl.STATIC_DRAW,
     );
 
-    // Static per-instance stride = 8 floats (32 bytes): [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b]
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
+    // Unified dynamic per-instance VBO ring (10 floats = 40 bytes)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.frameInstanceVbos[0]);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 0);
     gl.vertexAttribDivisor(1, 1);
-
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 8);
     gl.vertexAttribDivisor(2, 1);
-
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, STATIC_INSTANCE_STRIDE, 20);
     gl.vertexAttribDivisor(3, 1);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
     gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(4, 1);
+    this.bindInstanceOffset(0);
 
     gl.bindVertexArray(null);
 
@@ -406,6 +419,15 @@ export class WebGLFontMapRenderer {
     }
   }
 
+  private bindInstanceOffset(instanceIndex: number): void {
+    const gl = this.gl;
+    const base = instanceIndex * INSTANCE_STRIDE;
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, INSTANCE_STRIDE, base);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, INSTANCE_STRIDE, base + 8);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, INSTANCE_STRIDE, base + 20);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, INSTANCE_STRIDE, base + 32);
+  }
+
   setFonts(
     fonts: readonly FontVariant[],
     gridIndex: Int32Array,
@@ -415,8 +437,12 @@ export class WebGLFontMapRenderer {
     const gl = this.gl;
     const count = fonts.length;
     this.fontCount = count;
+    this.gridIndex = gridIndex;
+    this.gridCols = gridCols;
+    this.gridRows = gridRows;
 
-    const instanceData = new Float32Array(count * STATIC_INSTANCE_FLOATS);
+    const master = new Float32Array(count * INSTANCE_FLOATS);
+    const exposedShadow = new Uint8Array(count);
     for (let i = 0; i < count; i++) {
       const f = fonts[i];
       const col = f.gridX;
@@ -442,6 +468,17 @@ export class WebGLFontMapRenderer {
         col >= 0 &&
         col < gridCols &&
         gridIndex[(row + 1) * gridCols + col] >= 0;
+      const hasBottomRightNeighbor =
+        col + 1 < gridCols &&
+        row + 1 < gridRows &&
+        gridIndex[(row + 1) * gridCols + (col + 1)] >= 0;
+
+      // Pass 1 bottom-right shadow can only ever be visible if right, bottom, or
+      // bottom-right neighbor is missing (~5% of cells instead of 100%).
+      exposedShadow[i] =
+        !hasRightNeighbor || !hasBottomNeighbor || !hasBottomRightNeighbor
+          ? 1
+          : 0;
 
       const borderFlags =
         (hasLeftNeighbor ? 0 : 1) |
@@ -450,19 +487,38 @@ export class WebGLFontMapRenderer {
         (hasBottomNeighbor ? 0 : 8);
       const color = f.clusterColor ?? [0, 0, 0];
 
-      const off = i * STATIC_INSTANCE_FLOATS;
-      instanceData[off] = col;
-      instanceData[off + 1] = row;
-      instanceData[off + 2] = i;
-      instanceData[off + 3] = borderFlags;
-      instanceData[off + 4] = f.clusterId;
-      instanceData[off + 5] = color[0];
-      instanceData[off + 6] = color[1];
-      instanceData[off + 7] = color[2];
+      const off = i * INSTANCE_FLOATS;
+      master[off] = col;
+      master[off + 1] = row;
+      master[off + 2] = i;
+      master[off + 3] = borderFlags;
+      master[off + 4] = f.clusterId;
+      master[off + 5] = color[0];
+      master[off + 6] = color[1];
+      master[off + 7] = color[2];
+      master[off + HIRES_SLOT_OFFSET] = -1;
+      master[off + FALLBACK_OFFSET] = 0;
     }
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.staticInstanceVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, instanceData, gl.STATIC_DRAW);
+    this.masterInstanceBuf = master;
+    this.exposedShadowFlags = exposedShadow;
+    // Capacity for all visible cells + all exposed shadow cells in one dynamic buffer
+    this.frameInstanceBuf = new Float32Array(
+      Math.max(1, count * 2) * INSTANCE_FLOATS,
+    );
+    this.flatIdxScratch = new Int32Array(count);
+    this.warpedIdxScratch = new Int32Array(count);
+    this.shadowFlatIdxScratch = new Int32Array(count);
+    this.shadowWarpedIdxScratch = new Int32Array(count);
+
+    for (let i = 0; i < this.frameInstanceVbos.length; i++) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.frameInstanceVbos[i]);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        this.frameInstanceBuf.byteLength,
+        gl.STREAM_DRAW,
+      );
+    }
 
     const neededLayers = Math.max(1, Math.ceil(count / BASE_TILES_PER_LAYER));
     if (!this.baseAtlasTex || neededLayers !== this.baseAtlasLayers) {
@@ -474,20 +530,12 @@ export class WebGLFontMapRenderer {
     this.baseState = new Uint8Array(count);
     this.hiResSlotOfFont = new Int32Array(count).fill(-1);
     this.hiResDirty = new Uint8Array(count).fill(1);
-    this.hiResSlotFloatBuf = new Float32Array(count * 2);
-    for (let i = 0; i < count; i++) {
-      this.hiResSlotFloatBuf[i * 2] = -1;
-      this.hiResSlotFloatBuf[i * 2 + 1] = 0;
-    }
     this.fontOfHiResSlot = new Int32Array(this.hiResTotalSlots).fill(-1);
     this.hiResSlotLastUsed = new Uint32Array(this.hiResTotalSlots);
     this.freeHiResSlots = Array.from(
       { length: this.hiResTotalSlots },
       (_, i) => this.hiResTotalSlots - 1 - i,
     );
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, this.hiResSlotFloatBuf, gl.DYNAMIC_DRAW);
 
     this.uploadClusterBadges(fonts);
   }
@@ -538,10 +586,23 @@ export class WebGLFontMapRenderer {
     this.clearAllHiResSlotsAndFallbacks();
   }
 
+  isBaseFinal(fontIndex: number): boolean {
+    if (fontIndex < 0 || fontIndex >= this.baseState.length) return false;
+    return (
+      this.baseState[fontIndex] === BASE_FINAL &&
+      this.masterInstanceBuf[fontIndex * INSTANCE_FLOATS + FALLBACK_OFFSET] ===
+        0
+    );
+  }
+
   invalidateFontIndex(fontIndex: number): void {
     if (fontIndex < 0 || fontIndex >= this.baseState.length) return;
-    // Keep already-finalized cached base tiles untouched; always refresh HiRes & non-final base
-    if (this.baseState[fontIndex] !== BASE_FINAL) {
+    // Keep already-finalized non-fallback base tiles untouched; refresh fallback & non-final base
+    if (
+      this.baseState[fontIndex] !== BASE_FINAL ||
+      this.masterInstanceBuf[fontIndex * INSTANCE_FLOATS + FALLBACK_OFFSET] !==
+        0
+    ) {
       this.baseState[fontIndex] = BASE_DIRTY;
     }
     this.hiResDirty[fontIndex] = 1;
@@ -572,17 +633,11 @@ export class WebGLFontMapRenderer {
   }
 
   private clearAllHiResSlotsAndFallbacks(): void {
-    let mutated = false;
     for (let i = 0; i < this.fontCount; i++) {
-      if (this.hiResSlotOfFont[i] >= 0) {
-        this.hiResSlotOfFont[i] = -1;
-        this.hiResSlotFloatBuf[i * 2] = -1;
-        mutated = true;
-      }
-      if (this.hiResSlotFloatBuf[i * 2 + 1] !== 0) {
-        this.hiResSlotFloatBuf[i * 2 + 1] = 0;
-        mutated = true;
-      }
+      this.hiResSlotOfFont[i] = -1;
+      const off = i * INSTANCE_FLOATS;
+      this.masterInstanceBuf[off + HIRES_SLOT_OFFSET] = -1;
+      this.masterInstanceBuf[off + FALLBACK_OFFSET] = 0;
     }
     this.fontOfHiResSlot.fill(-1);
     this.hiResSlotLastUsed.fill(0);
@@ -590,18 +645,14 @@ export class WebGLFontMapRenderer {
       { length: this.hiResTotalSlots },
       (_, i) => this.hiResTotalSlots - 1 - i,
     );
-
-    if (mutated) {
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.hiResSlotVbo);
-      this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, this.hiResSlotFloatBuf);
-    }
   }
 
   private releaseHiResSlot(fontIndex: number): boolean {
     const slot = this.hiResSlotOfFont[fontIndex];
     if (slot < 0) return false;
     this.hiResSlotOfFont[fontIndex] = -1;
-    this.hiResSlotFloatBuf[fontIndex * 2] = -1;
+    this.masterInstanceBuf[fontIndex * INSTANCE_FLOATS + HIRES_SLOT_OFFSET] =
+      -1;
     this.fontOfHiResSlot[slot] = -1;
     this.hiResSlotLastUsed[slot] = 0;
     this.freeHiResSlots.push(slot);
@@ -633,13 +684,16 @@ export class WebGLFontMapRenderer {
       const evictedFont = this.fontOfHiResSlot[slot];
       if (evictedFont >= 0) {
         this.hiResSlotOfFont[evictedFont] = -1;
-        this.hiResSlotFloatBuf[evictedFont * 2] = -1;
+        this.masterInstanceBuf[
+          evictedFont * INSTANCE_FLOATS + HIRES_SLOT_OFFSET
+        ] = -1;
         this.hiResDirty[evictedFont] = 1;
       }
     }
 
     this.hiResSlotOfFont[fontIndex] = slot;
-    this.hiResSlotFloatBuf[fontIndex * 2] = slot;
+    this.masterInstanceBuf[fontIndex * INSTANCE_FLOATS + HIRES_SLOT_OFFSET] =
+      slot;
     this.fontOfHiResSlot[slot] = fontIndex;
     this.hiResSlotLastUsed[slot] = currentFrame;
     return slot;
@@ -679,13 +733,24 @@ export class WebGLFontMapRenderer {
     isFontReady: (font: FontVariant, displayText: string) => boolean,
     isFontFallback: (font: FontVariant, displayText: string) => boolean,
     canVerifyFallback: boolean,
+    interactive = false,
+    allowHiRes = true,
   ): boolean {
-    if (!this.baseAtlasTex || visibleIndices.length === 0) return false;
+    if (
+      !this.baseAtlasTex ||
+      (visibleIndices.length === 0 && hiResIndices.length === 0)
+    ) {
+      return false;
+    }
 
     const gl = this.gl;
     const rawPreview = this.currentPreviewText;
     const isDefaultTwoChar = rawPreview.length === 0;
     const currentFrame = ++this.frameCounter;
+    const budgetMs = interactive
+      ? RASTER_BUDGET_INTERACTIVE_MS
+      : RASTER_BUDGET_IDLE_MS;
+    const minBaseUploads = interactive ? 1 : 4;
 
     // Pin currently large cells in the HiRes LRU before allocating new slots
     if (this.hiResEnabled && hiResIndices.length > 0) {
@@ -701,84 +766,84 @@ export class WebGLFontMapRenderer {
     let baseUploaded = 0;
     let hiResUploaded = 0;
     let hasMore = false;
-    let dynamicMetaMutated = false;
 
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.baseAtlasTex);
+    if (visibleIndices.length > 0) {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.baseAtlasTex);
 
-    for (let i = 0; i < visibleIndices.length; i++) {
-      const idx = visibleIndices[i];
-      if (this.baseState[idx] !== BASE_DIRTY) continue;
+      for (let i = 0; i < visibleIndices.length; i++) {
+        const idx = visibleIndices[i];
+        if (this.baseState[idx] !== BASE_DIRTY) continue;
 
-      if (baseUploaded >= 4 && performance.now() - start >= RASTER_BUDGET_MS) {
-        hasMore = true;
-        break;
-      }
-
-      const font = fonts[idx];
-      if (!font) continue;
-      const cellText = resolveDisplayText(rawPreview, font);
-
-      if (
-        isDefaultTwoChar &&
-        glyphTileCache.unpackInto(
-          font,
-          BASE_TILE_PX,
-          cellText,
-          this.baseRasterizer.alphaBuf,
-        )
-      ) {
-        if (this.hiResSlotFloatBuf[idx * 2 + 1] !== 0) {
-          this.hiResSlotFloatBuf[idx * 2 + 1] = 0;
-          dynamicMetaMutated = true;
+        if (
+          baseUploaded >= minBaseUploads &&
+          performance.now() - start >= budgetMs
+        ) {
+          hasMore = true;
+          break;
         }
+
+        const font = fonts[idx];
+        if (!font) continue;
+        const cellText = resolveDisplayText(rawPreview, font);
+        const fallbackIdx = idx * INSTANCE_FLOATS + FALLBACK_OFFSET;
+
+        if (
+          isDefaultTwoChar &&
+          glyphTileCache.unpackInto(
+            font,
+            BASE_TILE_PX,
+            cellText,
+            this.baseRasterizer.alphaBuf,
+          )
+        ) {
+          this.masterInstanceBuf[fallbackIdx] = 0;
+          this.uploadTileBuffer(
+            idx,
+            BASE_TILE_PX,
+            BASE_TILES_PER_SIDE,
+            BASE_TILES_PER_LAYER,
+            this.baseRasterizer.alphaBuf,
+          );
+          this.baseState[idx] = BASE_FINAL;
+          baseUploaded++;
+          continue;
+        }
+
+        const ready = isFontReady(font, cellText);
+        const fallbackVal = ready && isFontFallback(font, cellText) ? 1 : 0;
+        this.masterInstanceBuf[fallbackIdx] = fallbackVal;
+
+        const alphaBuf = this.baseRasterizer.rasterizeGlyph(
+          font,
+          font.weight,
+          cellText,
+          ready,
+        );
         this.uploadTileBuffer(
           idx,
           BASE_TILE_PX,
           BASE_TILES_PER_SIDE,
           BASE_TILES_PER_LAYER,
-          this.baseRasterizer.alphaBuf,
+          alphaBuf,
         );
-        this.baseState[idx] = BASE_FINAL;
-        baseUploaded++;
-        continue;
-      }
 
-      const ready = isFontReady(font, cellText);
-      const fallbackVal = ready && isFontFallback(font, cellText) ? 1 : 0;
-      if (this.hiResSlotFloatBuf[idx * 2 + 1] !== fallbackVal) {
-        this.hiResSlotFloatBuf[idx * 2 + 1] = fallbackVal;
-        dynamicMetaMutated = true;
-      }
-
-      const alphaBuf = this.baseRasterizer.rasterizeGlyph(
-        font,
-        font.weight,
-        cellText,
-        ready,
-      );
-      this.uploadTileBuffer(
-        idx,
-        BASE_TILE_PX,
-        BASE_TILES_PER_SIDE,
-        BASE_TILES_PER_LAYER,
-        alphaBuf,
-      );
-
-      if (!ready) {
-        this.baseState[idx] = BASE_PLACEHOLDER;
-      } else if (!canVerifyFallback) {
-        this.baseState[idx] = BASE_UNVERIFIED_READY;
-      } else {
-        this.baseState[idx] = BASE_FINAL;
-        if (isDefaultTwoChar && fallbackVal === 0) {
-          glyphTileCache.set(font, BASE_TILE_PX, cellText, alphaBuf);
+        if (!ready) {
+          this.baseState[idx] = BASE_PLACEHOLDER;
+        } else if (!canVerifyFallback) {
+          this.baseState[idx] = BASE_UNVERIFIED_READY;
+        } else {
+          this.baseState[idx] = BASE_FINAL;
+          if (isDefaultTwoChar && fallbackVal === 0) {
+            glyphTileCache.set(font, BASE_TILE_PX, cellText, alphaBuf);
+          }
         }
+        baseUploaded++;
       }
-      baseUploaded++;
     }
 
     if (
       !hasMore &&
+      allowHiRes &&
       this.hiResEnabled &&
       this.hiResAtlasTex &&
       this.hiResRasterizer &&
@@ -798,24 +863,19 @@ export class WebGLFontMapRenderer {
         // Never promote an unready face into HiRes: doing so would overwrite a
         // sharp cached Base tile with a faded placeholder fallback glyph.
         if (!isFontReady(font, cellText)) {
-          if (hasSlot && this.releaseHiResSlot(idx)) {
-            dynamicMetaMutated = true;
+          if (hasSlot) {
+            this.releaseHiResSlot(idx);
           }
           continue;
         }
 
-        if (
-          hiResUploaded >= 1 &&
-          performance.now() - start >= RASTER_BUDGET_MS
-        ) {
+        if (hiResUploaded >= 1 && performance.now() - start >= budgetMs) {
           hasMore = true;
           break;
         }
 
-        const prevSlot = this.hiResSlotOfFont[idx];
         const slot = this.acquireHiResSlot(idx, currentFrame);
         if (slot < 0) break;
-        if (slot !== prevSlot) dynamicMetaMutated = true;
 
         const alphaBuf = this.hiResRasterizer.rasterizeGlyph(
           font,
@@ -835,12 +895,30 @@ export class WebGLFontMapRenderer {
       }
     }
 
-    if (dynamicMetaMutated) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.hiResSlotVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.hiResSlotFloatBuf);
-    }
-
     return hasMore;
+  }
+
+  private packInstances(
+    indices: Int32Array,
+    count: number,
+    dstStart: number,
+  ): void {
+    const src = this.masterInstanceBuf;
+    const dst = this.frameInstanceBuf;
+    for (let i = 0; i < count; i++) {
+      const s = indices[i] * INSTANCE_FLOATS;
+      const d = (dstStart + i) * INSTANCE_FLOATS;
+      dst[d] = src[s];
+      dst[d + 1] = src[s + 1];
+      dst[d + 2] = src[s + 2];
+      dst[d + 3] = src[s + 3];
+      dst[d + 4] = src[s + 4];
+      dst[d + 5] = src[s + 5];
+      dst[d + 6] = src[s + 6];
+      dst[d + 7] = src[s + 7];
+      dst[d + 8] = src[s + 8];
+      dst[d + 9] = src[s + 9];
+    }
   }
 
   render(state: WebGLRenderState): void {
@@ -904,37 +982,188 @@ export class WebGLFontMapRenderer {
       state.fisheye3CenterY ?? state.heightCss * 0.5,
     );
 
-    const hasFisheye =
-      (state.fisheyeStrength ?? 0) > 0.001 ||
-      (state.fisheye2Strength ?? 0) > 0.001 ||
-      (state.fisheye3Strength ?? 0) > 0.001;
-    const indexByteOffset = hasFisheye ? this.fisheyeQuadIndexOffset * 2 : 0;
-    const shadowCount = hasFisheye
-      ? this.fisheyeShadowIndexCount
-      : this.flatShadowIndexCount;
-    const quadCount = hasFisheye
-      ? this.fisheyeQuadIndexCount
-      : this.flatQuadIndexCount;
+    const s1 = state.fisheyeStrength ?? 0.0;
+    const s2 = state.fisheye2Strength ?? 0.0;
+    const s3 = state.fisheye3Strength ?? 0.0;
+    const hasFisheye = s1 > 0.001 || s2 > 0.001 || s3 > 0.001;
+    const radiusPx = Math.max(state.fisheyeRadiusPx ?? 180.0, 1.0);
+    const c1x = state.fisheyeCenterX ?? state.widthCss * 0.5;
+    const c1y = state.fisheyeCenterY ?? state.heightCss * 0.5;
+    const c2x = state.fisheye2CenterX ?? state.widthCss * 0.5;
+    const c2y = state.fisheye2CenterY ?? state.heightCss * 0.5;
+    const c3x = state.fisheye3CenterX ?? state.widthCss * 0.5;
+    const c3y = state.fisheye3CenterY ?? state.heightCss * 0.5;
 
-    // Pass 1: extruded prism bottom-right hard shadow in border color (#B0B0B0)
-    gl.uniform1f(this.uShadowPass, 1.0);
-    gl.drawElementsInstanced(
-      gl.TRIANGLES,
-      shadowCount,
-      gl.UNSIGNED_SHORT,
-      indexByteOffset,
-      this.fontCount,
+    // Partition ONLY viewport-visible cells into flat (2 tris, 0 warp math) vs
+    // warped (8x8 curved mesh inside the finite-support fisheye cutoff), and only
+    // emit Pass 1 shadow instances for cells with an exposed right/bottom edge.
+    const cols = this.gridCols;
+    const rows = this.gridRows;
+    const cellSize = state.cellSize;
+    const zoom = state.zoom;
+    const cellPx = cellSize * zoom;
+    const padCells = hasFisheye ? 2 : 1;
+    const minCol = Math.max(0, Math.floor(state.camX / cellSize) - padCells);
+    const maxCol = Math.min(
+      cols - 1,
+      Math.ceil((state.camX + state.widthCss / zoom) / cellSize) + padCells,
+    );
+    const minRow = Math.max(0, Math.floor(state.camY / cellSize) - padCells);
+    const maxRow = Math.min(
+      rows - 1,
+      Math.ceil((state.camY + state.heightCss / zoom) / cellSize) + padCells,
     );
 
-    // Pass 2: zero-gap cells on top (naturally occludes all interior shadow overlaps)
+    const cutoffPx = MAP_FISHEYE_CUTOFF_R * radiusPx + cellPx * 0.75 + 8.0;
+    const cutoffSq = cutoffPx * cutoffPx;
+    const active1 = s1 > 0.001;
+    const active2 = s2 > 0.001;
+    const active3 = s3 > 0.001;
+
+    let flatCount = 0;
+    let warpedCount = 0;
+    let shadowFlatCount = 0;
+    let shadowWarpedCount = 0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      const rowOff = r * cols;
+      const cy = ((r + 0.5) * cellSize - state.camY) * zoom;
+      for (let c = minCol; c <= maxCol; c++) {
+        const idx = this.gridIndex[rowOff + c];
+        if (idx < 0) continue;
+
+        let isWarped = false;
+        if (hasFisheye) {
+          const cx = ((c + 0.5) * cellSize - state.camX) * zoom;
+          if (active1) {
+            const dx = cx - c1x;
+            const dy = cy - c1y;
+            if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+          }
+          if (!isWarped && active2) {
+            const dx = cx - c2x;
+            const dy = cy - c2y;
+            if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+          }
+          if (!isWarped && active3) {
+            const dx = cx - c3x;
+            const dy = cy - c3y;
+            if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+          }
+        }
+
+        if (isWarped) {
+          this.warpedIdxScratch[warpedCount++] = idx;
+          if (this.exposedShadowFlags[idx] !== 0) {
+            this.shadowWarpedIdxScratch[shadowWarpedCount++] = idx;
+          }
+        } else {
+          this.flatIdxScratch[flatCount++] = idx;
+          if (this.exposedShadowFlags[idx] !== 0) {
+            this.shadowFlatIdxScratch[shadowFlatCount++] = idx;
+          }
+        }
+      }
+    }
+
+    const totalInstances =
+      shadowFlatCount + shadowWarpedCount + flatCount + warpedCount;
+    if (totalInstances === 0) {
+      gl.bindVertexArray(null);
+      return;
+    }
+
+    const offShadowFlat = 0;
+    const offShadowWarped = offShadowFlat + shadowFlatCount;
+    const offFlat = offShadowWarped + shadowWarpedCount;
+    const offWarped = offFlat + flatCount;
+
+    if (shadowFlatCount > 0) {
+      this.packInstances(
+        this.shadowFlatIdxScratch,
+        shadowFlatCount,
+        offShadowFlat,
+      );
+    }
+    if (shadowWarpedCount > 0) {
+      this.packInstances(
+        this.shadowWarpedIdxScratch,
+        shadowWarpedCount,
+        offShadowWarped,
+      );
+    }
+    if (flatCount > 0) {
+      this.packInstances(this.flatIdxScratch, flatCount, offFlat);
+    }
+    if (warpedCount > 0) {
+      this.packInstances(this.warpedIdxScratch, warpedCount, offWarped);
+    }
+
+    // Cycle through a 3-VBO ring so Metal/ANGLE never stalls waiting for the
+    // previous frame's command buffer to finish reading the instance buffer.
+    const activeVbo = this.frameInstanceVbos[this.frameVboRingIdx];
+    this.frameVboRingIdx =
+      (this.frameVboRingIdx + 1) % this.frameInstanceVbos.length;
+    gl.bindBuffer(gl.ARRAY_BUFFER, activeVbo);
+    gl.bufferSubData(
+      gl.ARRAY_BUFFER,
+      0,
+      this.frameInstanceBuf.subarray(0, totalInstances * INSTANCE_FLOATS),
+    );
+
+    const fisheyeByteOffset = this.fisheyeQuadIndexOffset * 2;
+
+    // Pass 1: extruded prism bottom-right hard shadow (perimeter-only instances)
+    if (shadowFlatCount > 0 || shadowWarpedCount > 0) {
+      gl.uniform1f(this.uShadowPass, 1.0);
+      if (shadowFlatCount > 0) {
+        gl.uniform1f(this.uPassWarped, 0.0);
+        this.bindInstanceOffset(offShadowFlat);
+        gl.drawElementsInstanced(
+          gl.TRIANGLES,
+          this.flatShadowIndexCount,
+          gl.UNSIGNED_SHORT,
+          0,
+          shadowFlatCount,
+        );
+      }
+      if (shadowWarpedCount > 0) {
+        gl.uniform1f(this.uPassWarped, 1.0);
+        this.bindInstanceOffset(offShadowWarped);
+        gl.drawElementsInstanced(
+          gl.TRIANGLES,
+          this.fisheyeShadowIndexCount,
+          gl.UNSIGNED_SHORT,
+          fisheyeByteOffset,
+          shadowWarpedCount,
+        );
+      }
+    }
+
+    // Pass 2: zero-gap cells on top (flat 2-tri cells + curved 8x8 fisheye cells)
     gl.uniform1f(this.uShadowPass, 0.0);
-    gl.drawElementsInstanced(
-      gl.TRIANGLES,
-      quadCount,
-      gl.UNSIGNED_SHORT,
-      indexByteOffset,
-      this.fontCount,
-    );
+    if (flatCount > 0) {
+      gl.uniform1f(this.uPassWarped, 0.0);
+      this.bindInstanceOffset(offFlat);
+      gl.drawElementsInstanced(
+        gl.TRIANGLES,
+        this.flatQuadIndexCount,
+        gl.UNSIGNED_SHORT,
+        0,
+        flatCount,
+      );
+    }
+    if (warpedCount > 0) {
+      gl.uniform1f(this.uPassWarped, 1.0);
+      this.bindInstanceOffset(offWarped);
+      gl.drawElementsInstanced(
+        gl.TRIANGLES,
+        this.fisheyeQuadIndexCount,
+        gl.UNSIGNED_SHORT,
+        fisheyeByteOffset,
+        warpedCount,
+      );
+    }
 
     gl.bindVertexArray(null);
   }
@@ -946,8 +1175,9 @@ export class WebGLFontMapRenderer {
     gl.deleteTexture(this.badgeAtlasTex);
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.quadIbo);
-    gl.deleteBuffer(this.staticInstanceVbo);
-    gl.deleteBuffer(this.hiResSlotVbo);
+    for (let i = 0; i < this.frameInstanceVbos.length; i++) {
+      gl.deleteBuffer(this.frameInstanceVbos[i]);
+    }
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
   }

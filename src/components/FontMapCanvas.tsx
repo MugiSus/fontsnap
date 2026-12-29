@@ -26,7 +26,10 @@ import {
 import type { GridCoord } from '../canvas/mapCameraController.ts';
 import { DualFisheyeController } from '../canvas/fisheyeController.ts';
 import type { DualFisheyeFrame } from '../canvas/fisheyeController.ts';
-import { estimateDualFisheyeCellMag } from '../canvas/fisheyeMath.ts';
+import {
+  estimateDualFisheyeCellMag,
+  MAP_FISHEYE_CUTOFF_R,
+} from '../canvas/fisheyeMath.ts';
 
 export interface FontMapCanvasProps {
   fonts: readonly FontVariant[];
@@ -72,6 +75,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     font: FontVariant;
     weight: number;
     sampleText: string;
+    physPx: number;
   }[] = [];
 
   let rafId: number | null = null;
@@ -408,7 +412,6 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       lensFrame.lens1Strength > 0.001 ||
       lensFrame.lens2Strength > 0.001 ||
       lensFrame.lens3Strength > 0.001;
-    const shouldLoadFonts = cellPx >= 20;
     const preview = props.previewText;
     const isDefaultTwoChar = preview.trim().length === 0;
     const weightCacheReady = glyphTileCache.isWeightHydrated(
@@ -427,82 +430,130 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
       Math.ceil((camY + heightCss / zoom) / BASE_CELL_SIZE),
     );
 
-    // Deterministic spatial scatter across viewport
+    const cutoffPx = MAP_FISHEYE_CUTOFF_R * lensFrame.radiusPx + cellPx;
+    const cutoffSq = cutoffPx * cutoffPx;
+    const active1 = lensFrame.lens1Strength > 0.001;
+    const active2 = lensFrame.lens2Strength > 0.001;
+    const active3 = lensFrame.lens3Strength > 0.001;
+    const baseNeedsHiRes = basePhysPx >= HIRES_THRESHOLD_PHYS_PX;
+
+    // Zero-allocation steady-state scan: skip scatter-sorting and fisheye math
+    // for already-finalized flat cells outside the finite-support lens cutoff.
     for (let r = minRow; r <= maxRow; r++) {
       const rowOff = r * cols;
+      const fy = ((r + 0.5) * BASE_CELL_SIZE - camY) * zoom;
       for (let c = minCol; c <= maxCol; c++) {
         const idx = props.gridIndex[rowOff + c];
         if (idx < 0) continue;
-        const hash = Math.imul(idx ^ 0x9e3779b9, 2654435761) >>> 0;
-        visibleEntries.push({ idx, order: hash });
-      }
-    }
 
-    visibleEntries.sort((a, b) => a.order - b.order);
+        const baseFinal =
+          webglRenderer !== null && webglRenderer.isBaseFinal(idx);
 
-    for (let i = 0; i < visibleEntries.length; i++) {
-      const idx = visibleEntries[i].idx;
-      visibleIndices.push(idx);
-      const font = props.fonts[idx];
-      if (!font) continue;
+        let nearLens = false;
+        let fx = 0;
+        if (hasFisheye) {
+          fx = ((c + 0.5) * BASE_CELL_SIZE - camX) * zoom;
+          if (active1) {
+            const dx = fx - lensFrame.lens1CenterX;
+            const dy = fy - lensFrame.lens1CenterY;
+            if (dx * dx + dy * dy <= cutoffSq) nearLens = true;
+          }
+          if (!nearLens && active2) {
+            const dx = fx - lensFrame.lens2CenterX;
+            const dy = fy - lensFrame.lens2CenterY;
+            if (dx * dx + dy * dy <= cutoffSq) nearLens = true;
+          }
+          if (!nearLens && active3) {
+            const dx = fx - lensFrame.lens3CenterX;
+            const dy = fy - lensFrame.lens3CenterY;
+            if (dx * dx + dy * dy <= cutoffSq) nearLens = true;
+          }
+        }
 
-      let cellPhysPx = basePhysPx;
-      if (hasFisheye) {
-        const fx = ((font.gridX + 0.5) * BASE_CELL_SIZE - camX) * zoom;
-        const fy = ((font.gridY + 0.5) * BASE_CELL_SIZE - camY) * zoom;
-        cellPhysPx =
-          basePhysPx *
-          estimateDualFisheyeCellMag(
-            fx,
-            fy,
-            lensFrame.radiusPx,
-            lensFrame.lens1Strength,
-            lensFrame.lens1CenterX,
-            lensFrame.lens1CenterY,
-            lensFrame.lens2Strength,
-            lensFrame.lens2CenterX,
-            lensFrame.lens2CenterY,
-            lensFrame.falloff,
-            lensFrame.lens3Strength,
-            lensFrame.lens3CenterX,
-            lensFrame.lens3CenterY,
-          );
-      }
+        // Hot steady-state path: finalized cell outside fisheye cutoff & below HiRes
+        if (baseFinal && !nearLens && !baseNeedsHiRes) {
+          continue;
+        }
 
-      const needsHiRes = cellPhysPx >= HIRES_THRESHOLD_PHYS_PX;
-      if (needsHiRes) {
-        hiResEntries.push({ idx, physPx: cellPhysPx });
-      }
+        const font = props.fonts[idx];
+        if (!font) continue;
 
-      if (shouldLoadFonts || needsHiRes) {
-        const cellText = resolveDisplayText(preview, font);
-        // Defer Base-only default 2-char network loads until IndexedDB hydration finishes,
-        // and skip them completely when a cached WebGL Base tile already satisfies the cell.
-        const deferOrSatisfiedByCache =
-          webglRenderer !== null &&
-          !needsHiRes &&
-          isDefaultTwoChar &&
-          (!weightCacheReady ||
-            glyphTileCache.has(font, BASE_TILE_PX, cellText));
-        if (
-          !deferOrSatisfiedByCache &&
-          !fontLoader.isReady(font, cellText, font.weight)
-        ) {
-          visibleFontsToLoad.push({
-            font,
-            weight: font.weight,
-            sampleText: cellText,
-          });
+        let cellPhysPx = basePhysPx;
+        if (nearLens) {
+          cellPhysPx =
+            basePhysPx *
+            estimateDualFisheyeCellMag(
+              fx,
+              fy,
+              lensFrame.radiusPx,
+              lensFrame.lens1Strength,
+              lensFrame.lens1CenterX,
+              lensFrame.lens1CenterY,
+              lensFrame.lens2Strength,
+              lensFrame.lens2CenterX,
+              lensFrame.lens2CenterY,
+              lensFrame.falloff,
+              lensFrame.lens3Strength,
+              lensFrame.lens3CenterX,
+              lensFrame.lens3CenterY,
+            );
+        }
+
+        const needsHiRes = cellPhysPx >= HIRES_THRESHOLD_PHYS_PX;
+        if (needsHiRes) {
+          hiResEntries.push({ idx, physPx: cellPhysPx });
+        }
+
+        if (!baseFinal) {
+          const hash = Math.imul(idx ^ 0x9e3779b9, 2654435761) >>> 0;
+          visibleEntries.push({ idx, order: hash });
+        } else if (!needsHiRes) {
+          continue;
+        }
+
+        // Check effective magnified CSS size so fisheye-enlarged cells load even when zoomed out
+        const effCellCss = cellPhysPx / dpr;
+        if (effCellCss >= 18 || needsHiRes) {
+          const cellText = resolveDisplayText(preview, font);
+          // Defer Base-only default 2-char network loads until IndexedDB hydration finishes,
+          // and skip them completely when a cached WebGL Base tile already satisfies the cell.
+          const deferOrSatisfiedByCache =
+            webglRenderer !== null &&
+            !needsHiRes &&
+            isDefaultTwoChar &&
+            (!weightCacheReady ||
+              glyphTileCache.has(font, BASE_TILE_PX, cellText));
+          if (
+            !deferOrSatisfiedByCache &&
+            !fontLoader.isReady(font, cellText, font.weight)
+          ) {
+            visibleFontsToLoad.push({
+              font,
+              weight: font.weight,
+              sampleText: cellText,
+              physPx: cellPhysPx,
+            });
+          }
         }
       }
     }
 
-    // Prioritize the largest cells (e.g. fisheye focus / deep zoom) for HiRes slots
+    if (visibleEntries.length > 0) {
+      visibleEntries.sort((a, b) => a.order - b.order);
+      for (let i = 0; i < visibleEntries.length; i++) {
+        visibleIndices.push(visibleEntries[i].idx);
+      }
+    }
+
+    // Prioritize the largest cells (e.g. fisheye focus / deep zoom) for HiRes & network loading
     if (hiResEntries.length > 0) {
       hiResEntries.sort((a, b) => b.physPx - a.physPx);
       for (let i = 0; i < hiResEntries.length; i++) {
         hiResIndices.push(hiResEntries[i].idx);
       }
+    }
+    if (visibleFontsToLoad.length > 1 && hasFisheye) {
+      visibleFontsToLoad.sort((a, b) => b.physPx - a.physPx);
     }
   }
 
@@ -558,9 +609,11 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     const isFontReady = (font: FontVariant, displayText: string) =>
       fontLoader.isReady(font, displayText, font.weight);
     const isFontFallback = (font: FontVariant, displayText: string) =>
+      fontLoader.isKnownFallback(font, displayText, font.weight) ||
       isFallbackText(font, displayText, font.weight);
 
     if (webglRenderer) {
+      const navigating = isNavigating();
       const hasMoreDirty = webglRenderer.uploadVisibleDirtyGlyphs(
         props.fonts,
         visibleIndices,
@@ -568,6 +621,8 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
         isFontReady,
         isFontFallback,
         isFallbackDetectorReady(),
+        navigating || lensFrame.animating,
+        !navigating,
       );
 
       webglRenderer.render({
@@ -623,16 +678,21 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     }
 
     if (visibleFontsToLoad.length > 0) {
-      fontLoader.requestMany(visibleFontsToLoad, props.previewText);
+      if (visibleFontsToLoad.length > 120) {
+        visibleFontsToLoad.length = 120;
+      }
+      fontLoader.requestMany(visibleFontsToLoad, props.previewText, true);
     }
   }
 
   function initRenderer(): void {
     if (!canvasRef) return;
     try {
+      // Analytical shader AA handles all curved borders, swatches, and selected cells
+      // without paying the 4x Retina MSAA renderbuffer/resolve penalty on iPadOS WebKit.
       const gl = canvasRef.getContext('webgl2', {
         alpha: false,
-        antialias: true,
+        antialias: false,
         depth: false,
         stencil: false,
         powerPreference: 'high-performance',

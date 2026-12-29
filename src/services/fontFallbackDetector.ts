@@ -213,9 +213,23 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
 }
 
 /**
+ * Clears cached fallback results for a font face (e.g. after newly loaded subsets
+ * or full stylesheets arrive).
+ */
+export function invalidateFallbackCache(faceKey: string): void {
+  const prefix = `${faceKey}\0`;
+  for (const key of fallbackCache.keys()) {
+    if (key.startsWith(prefix)) {
+      fallbackCache.delete(key);
+    }
+  }
+}
+
+/**
  * Returns true if any non-whitespace character in `text` falls back out of
  * `font` (i.e. the loaded font face has no glyph for that character).
- * Should only be called once `fontLoader.isReady(font, text, weight)` is true.
+ * Should only be called once `fontLoader.isReady(font, text, weight)` is true
+ * (which already verifies in O(1) that a loaded FontFace exists).
  */
 export function isFallbackText(
   font: FontVariant,

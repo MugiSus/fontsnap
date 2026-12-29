@@ -32,6 +32,7 @@ uniform vec2 uCam;
 uniform float uZoom;
 uniform float uCellSize;
 uniform float uShadowPass;
+uniform float uPassWarped;
 uniform float uFisheyeStrength;
 uniform float uFisheyeRadiusPx;
 uniform float uFisheyeFalloff;
@@ -97,28 +98,7 @@ void main() {
   float k2 = clamp(uFisheye2Strength * ${GLSL_FISHEYE_K_SCALE}, 0.0, ${GLSL_FISHEYE_MAX_K});
   float k3 = clamp(uFisheye3Strength * ${GLSL_FISHEYE_K_SCALE}, 0.0, ${GLSL_FISHEYE_MAX_K});
   bool hasFisheye = k1 > 0.001 || k2 > 0.001 || k3 > 0.001;
-  float cullMargin = hasFisheye ? max(uResolution.x, uResolution.y) * 0.35 : 0.0;
-
-  // Frustum culling in vertex shader
-  if (
-    cellOrigin.x + cellPx + shadowOffset < -cullMargin ||
-    cellOrigin.y + cellPx + shadowOffset < -cullMargin ||
-    cellOrigin.x > uResolution.x + cullMargin ||
-    cellOrigin.y > uResolution.y + cullMargin
-  ) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vUv = vec2(0.0);
-    vGlyphUv = vec2(0.0);
-    vFontIndex = -1.0;
-    vBorderFlags = 0.0;
-    vClusterId = -1.0;
-    vClusterColor = vec3(0.0);
-    vHiResSlot = -1.0;
-    vIsFallback = 0.0;
-    vCellSpan = vec2(0.0);
-    vGlyphPx = 0.0;
-    return;
-  }
+  bool isWarped = uPassWarped > 0.5 && hasFisheye;
 
   bool isFrontTopRight = isShadow && aQuadPos.x > 1.5;
   bool isFrontBottomLeft = isShadow && aQuadPos.y > 1.5;
@@ -127,7 +107,7 @@ void main() {
   vec2 glyphUv;
   vec2 cellSpan;
   float glyphBoxPx;
-  if (hasFisheye) {
+  if (isWarped) {
     float radiusPx = max(uFisheyeRadiusPx, 1.0);
     // Compute grid+quad before scaling so adjacent cells share bit-exact seam vertices.
     vec2 flatPos = isFrontTopRight
@@ -167,6 +147,17 @@ void main() {
       glyphBoxPx = max(max(cellPx, 4.0), min(spanX, spanY));
       glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
     }
+  } else if (hasFisheye) {
+    // Flat cell outside the finite-support fisheye cutoff: skip applyTriFisheye completely
+    // while keeping bit-exact seam positions where it meets the warped cutoff boundary.
+    screenPos = isFrontTopRight
+      ? ((aGridPos + vec2(1.0, 0.0)) * uCellSize - uCam) * uZoom
+      : (isFrontBottomLeft
+        ? ((aGridPos + vec2(0.0, 1.0)) * uCellSize - uCam) * uZoom
+        : ((aGridPos + aQuadPos) * uCellSize - uCam) * uZoom + vec2(shadowOffset));
+    cellSpan = vec2(cellPx);
+    glyphBoxPx = max(cellPx, 4.0);
+    glyphUv = aQuadPos;
   } else {
     // Snap cell boundaries to physical device pixels to eliminate seams
     vec2 p0 = floor(rawOrigin * uDpr + 0.5) / uDpr;
@@ -217,6 +208,7 @@ uniform float uSelectedClusterId;
 uniform float uHoveredIndex;
 uniform float uKeyboardFocus;
 uniform float uShadowPass;
+uniform float uPassWarped;
 uniform float uBaseTilesPerSide;
 uniform float uBaseTilesPerLayer;
 uniform float uHiResTilesPerSide;
@@ -356,8 +348,8 @@ float sampleFromAtlas(
     float ratio = clamp(tilePx / max(physCellPx, 1.0), 1.0, 6.0);
     float pxToUv = tileScale.x / tilePx;
 
-    if (ratio > 2.1) {
-      // 8-tap dual-ring RGSS for strong minification (e.g. 512px -> 140..240px or deep zoom-out)
+    if (tilePx > 256.0 && ratio > 2.1) {
+      // 8-tap dual-ring RGSS for HiRes 512px -> 140..240px downsampling
       float rIn = 0.24 * ratio * pxToUv;
       float rOut = 0.48 * ratio * pxToUv;
       float s = 0.0;
@@ -420,15 +412,21 @@ void main() {
     uFisheye2Strength > 0.001 ||
     uFisheye3Strength > 0.001;
 
-  // True Euclidean screen-space pixel scale per UV axis (unlike L1 fwidth(), which
-  // makes 45-degree diagonal lines sqrt(2) thinner and distorts AA falloff).
-  vec2 dUvDx = dFdx(vUv);
-  vec2 dUvDy = dFdy(vUv);
-  float pxPerU = inversesqrt(max(dUvDx.x * dUvDx.x + dUvDy.x * dUvDy.x, 1e-12));
-  float pxPerV = inversesqrt(max(dUvDx.y * dUvDx.y + dUvDy.y * dUvDy.y, 1e-12));
+  // True Euclidean screen-space pixel scale per UV axis for warped cells.
+  // Flat cells are axis-aligned, so they skip dFdx/dFdy/inversesqrt completely.
+  float pxPerU;
+  float pxPerV;
+  if (uPassWarped > 0.5) {
+    vec2 dUvDx = dFdx(vUv);
+    vec2 dUvDy = dFdy(vUv);
+    pxPerU = inversesqrt(max(dUvDx.x * dUvDx.x + dUvDy.x * dUvDy.x, 1e-12));
+    pxPerV = inversesqrt(max(dUvDx.y * dUvDx.y + dUvDy.y * dUvDy.y, 1e-12));
+  } else {
+    pxPerU = max(vCellSpan.x * dprSafe, 1.0);
+    pxPerV = max(vCellSpan.y * dprSafe, 1.0);
+  }
 
   // Perpendicular distance in physical pixels to each of the 4 cell edges.
-  // abs() keeps MSAA extrapolated edge pixels continuous across shared seams.
   float distLeftPx = abs(vUv.x) * pxPerU;
   float distRightPx = abs(1.0 - vUv.x) * pxPerU;
   float distTopPx = abs(vUv.y) * pxPerV;
@@ -439,13 +437,17 @@ void main() {
     // Symmetric centered border on interior seams (both neighbors draw half-width so
     // borders are 100% continuous across polygon seams with 256-level AA on BOTH sides
     // and constant integrated ink at every angle and subpixel phase).
-    // Outer perimeter edges have no neighbor, so they draw full-width inset (with MSAA
-    // anti-aliasing the outer silhouette against the background/shadow).
+    // Outer perimeter edges draw full-width inset, with analytical softening on exposed
+    // top/left silhouettes against white so edges stay smooth even without MSAA.
     float halfCenterLimit = (phys1 + 1.0) * 0.5;
     float outerInsetLimit = phys1 + 0.5;
-    float covL = clamp((outerLeft ? outerInsetLimit : halfCenterLimit) - distLeftPx, 0.0, 1.0);
+    float covL = outerLeft
+      ? clamp(distLeftPx + 0.5, 0.0, 1.0) * clamp(outerInsetLimit - distLeftPx, 0.0, 1.0)
+      : clamp(halfCenterLimit - distLeftPx, 0.0, 1.0);
     float covR = clamp((outerRight ? outerInsetLimit : halfCenterLimit) - distRightPx, 0.0, 1.0);
-    float covT = clamp((outerTop ? outerInsetLimit : halfCenterLimit) - distTopPx, 0.0, 1.0);
+    float covT = outerTop
+      ? clamp(distTopPx + 0.5, 0.0, 1.0) * clamp(outerInsetLimit - distTopPx, 0.0, 1.0)
+      : clamp(halfCenterLimit - distTopPx, 0.0, 1.0);
     float covB = clamp((outerBottom ? outerInsetLimit : halfCenterLimit) - distBottomPx, 0.0, 1.0);
     float covH = clamp(covL + covR, 0.0, 1.0);
     float covV = clamp(covT + covB, 0.0, 1.0);

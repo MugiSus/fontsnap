@@ -75,6 +75,7 @@ export function unpackAlphaTileInto(
   const w = packed[2];
   const h = packed[3];
 
+  if (w === 0 || h === 0) return false;
   if (minX + w > tilePx || minY + h > tilePx) {
     return false;
   }
@@ -83,7 +84,6 @@ export function unpackAlphaTileInto(
   }
 
   dst.fill(0);
-  if (w === 0 || h === 0) return true;
 
   for (let row = 0; row < h; row++) {
     const srcStart = PACKED_HEADER_BYTES + row * w;
@@ -149,8 +149,10 @@ class GlyphTileCache {
     displayText: string,
     alphaBuf: Uint8Array,
   ): void {
-    const key = this.makeKey(font, tilePx, displayText);
     const packed = packAlphaTile(alphaBuf, tilePx);
+    // Never cache blank 0-ink tiles (e.g. COLRv1 or mid-decode WebKit frames)
+    if (packed.length <= PACKED_HEADER_BYTES) return;
+    const key = this.makeKey(font, tilePx, displayText);
     this.mem.set(key, packed);
     this.pendingWrites.set(key, packed);
     this.ensureLifecycleListeners();
@@ -171,7 +173,7 @@ class GlyphTileCache {
       .then((loaded) => {
         let added = 0;
         for (const [key, packed] of loaded) {
-          if (packed.length >= PACKED_HEADER_BYTES && !this.mem.has(key)) {
+          if (packed.length > PACKED_HEADER_BYTES && !this.mem.has(key)) {
             this.mem.set(key, packed);
             added++;
           }

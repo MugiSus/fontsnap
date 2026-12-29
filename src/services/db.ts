@@ -203,25 +203,40 @@ export async function loadGlyphTilesByPrefix(
       const tx = db.transaction(STORE_GLYPH_TILES, 'readonly');
       const store = tx.objectStore(STORE_GLYPH_TILES);
       const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
-      const req = store.openCursor(range);
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const key = cursor.key;
-        const val = cursor.value;
-        if (typeof key === 'string') {
-          if (val instanceof Uint8Array) {
-            result.set(key, val);
-          } else if (val instanceof ArrayBuffer) {
-            result.set(key, new Uint8Array(val));
+      // Use getAllKeys + getAll (2 IPC roundtrips instead of N sequential openCursor hops,
+      // which is 10-20x faster on iOS/iPadOS WebKit IndexedDB).
+      const keysReq = store.getAllKeys(range);
+      const valsReq = store.getAll(range);
+      let keys: IDBValidKey[] | null = null;
+      let vals: unknown[] | null = null;
+
+      const tryAssemble = () => {
+        if (keys === null || vals === null) return;
+        const len = Math.min(keys.length, vals.length);
+        for (let i = 0; i < len; i++) {
+          const key = keys[i];
+          const val = vals[i];
+          if (typeof key === 'string') {
+            if (val instanceof Uint8Array) {
+              result.set(key, val);
+            } else if (val instanceof ArrayBuffer) {
+              result.set(key, new Uint8Array(val));
+            }
           }
         }
-        cursor.continue();
+        resolve();
       };
-      req.onerror = () => resolve();
+
+      keysReq.onsuccess = () => {
+        keys = keysReq.result;
+        tryAssemble();
+      };
+      valsReq.onsuccess = () => {
+        vals = valsReq.result;
+        tryAssemble();
+      };
+      keysReq.onerror = () => resolve();
+      valsReq.onerror = () => resolve();
       tx.onabort = () => resolve();
     });
   } catch {

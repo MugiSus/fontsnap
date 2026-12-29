@@ -85,6 +85,39 @@ vec2 applyTriFisheye(
   return pos + scale * (d1 * w1 + d2 * w2 + d3 * w3);
 }
 
+void computeWarpedGlyphFrame(
+  vec2 flatCenter,
+  float baseSizePx,
+  float radiusPx,
+  float k1,
+  vec2 c1,
+  float k2,
+  vec2 c2,
+  float k3,
+  vec2 c3,
+  float falloff,
+  out vec2 outCenter,
+  out vec2 outSpan,
+  out float outGlyphBoxPx
+) {
+  float halfSpan = baseSizePx * 0.5;
+  vec2 wL = applyTriFisheye(flatCenter - vec2(halfSpan, 0.0), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wR = applyTriFisheye(flatCenter + vec2(halfSpan, 0.0), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wT = applyTriFisheye(flatCenter - vec2(0.0, halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wB = applyTriFisheye(flatCenter + vec2(0.0, halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wTL = applyTriFisheye(flatCenter + vec2(-halfSpan, -halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wTR = applyTriFisheye(flatCenter + vec2( halfSpan, -halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wBL = applyTriFisheye(flatCenter + vec2(-halfSpan,  halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 wBR = applyTriFisheye(flatCenter + vec2( halfSpan,  halfSpan), radiusPx, k1, c1, k2, c2, k3, c3, falloff);
+  vec2 dX = wR - wL;
+  vec2 dY = wB - wT;
+  outSpan = vec2(length(dX), length(dY));
+  outCenter = 0.125 * (wL + wR + wT + wB + wTL + wTR + wBL + wBR);
+  float areaSpan = sqrt(abs(dX.x * dY.y - dX.y * dY.x));
+  // Never shrink font samples below the unwarped 1x cell size even in compressed peripheral cells
+  outGlyphBoxPx = max(max(baseSizePx, 4.0), areaSpan);
+}
+
 void main() {
   float cellPx = uCellSize * uZoom;
   bool isShadow = uShadowPass > 0.5;
@@ -132,20 +165,25 @@ void main() {
       glyphBoxPx = cellPx;
       glyphUv = vec2(0.0);
     } else {
-      // Compute warped cell center and tightest isotropic inscribed square so glyphs stay 100% unwarped
+      // Compute warped glyph frame and never shrink font samples below the unwarped 1x cell size
       vec2 cellCenter = ((aGridPos + vec2(0.5)) * uCellSize - uCam) * uZoom;
-      float halfCell = cellPx * 0.5;
-      vec2 warpedCenter = applyTriFisheye(cellCenter, radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
-      vec2 wL = applyTriFisheye(cellCenter - vec2(halfCell, 0.0), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
-      vec2 wR = applyTriFisheye(cellCenter + vec2(halfCell, 0.0), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
-      vec2 wT = applyTriFisheye(cellCenter - vec2(0.0, halfCell), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
-      vec2 wB = applyTriFisheye(cellCenter + vec2(0.0, halfCell), radiusPx, k1, uFisheyeCenter, k2, uFisheye2Center, k3, uFisheye3Center, uFisheyeFalloff);
-      float spanX = length(wR - wL);
-      float spanY = length(wB - wT);
-      cellSpan = vec2(spanX, spanY);
-      // Never shrink font samples below the unwarped 1x cell size even in compressed peripheral cells
-      glyphBoxPx = max(max(cellPx, 4.0), min(spanX, spanY));
-      glyphUv = (screenPos - warpedCenter) / glyphBoxPx + vec2(0.5);
+      vec2 glyphCenter;
+      computeWarpedGlyphFrame(
+        cellCenter,
+        cellPx,
+        radiusPx,
+        k1,
+        uFisheyeCenter,
+        k2,
+        uFisheye2Center,
+        k3,
+        uFisheye3Center,
+        uFisheyeFalloff,
+        glyphCenter,
+        cellSpan,
+        glyphBoxPx
+      );
+      glyphUv = (screenPos - glyphCenter) / glyphBoxPx + vec2(0.5);
     }
   } else if (hasFisheye) {
     // Flat cell outside the finite-support fisheye cutoff: skip applyTriFisheye completely

@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 /**
- * Offline precomputation pipeline for Font ShuffleSnap.
+ * Offline precomputation pipeline for Font ShuffleSnap (style-hinting branch).
  *
- * Follows the original FontCLIP (Tatsukawa et al., CGF 2024) & O'Donovan (SIGGRAPH 2014)
- * pangram layout, FontCluster's default `.fontclusterdoc` AHC settings, and Kyle McDonald's
- * ShuffleSnap (arXiv:2612.06808):
- *
- *   1. Fetches all Latin-supporting Google Fonts families (1 representative Regular face per family)
+ *   1. Fetches all Latin-supporting Google Fonts families (representative Regular face
+ *      for canonical dataset metadata & AHC clusters, plus all upright weights 100..900)
  *   2. Downloads subset TTFs for the standard FontCLIP 4-line pangram:
  *      "The quick\nbrown fox\njumps over\nthe lazy dog"
  *   3. Renders each pangram centered on a 224x224 white square via opentype.js + @resvg/resvg-js
- *   4. Extracts 512-D FontCLIP ViT-B/32 embeddings via ONNX Runtime (falls back to HOG if absent)
- *      and projects onto the 35 O'Donovan/FontCLIP trained semantic attributes
+ *   4. Extracts 512-D FontCLIP ViT-B/32 embeddings via ONNX Runtime and projects onto
+ *      the 35 O'Donovan/FontCLIP trained semantic attributes (cached per face in .cache/)
  *   5. Runs Complete-Linkage AHC (z-scored, unit-diameter rescaled, distanceThreshold = 0.25)
- *      and computes perceptually uniform JzCzhz circular cluster colors via culori
- *   6. Projects the feature space to 2D via UMAP and snaps onto a square grid via ShuffleSnap
- *   7. Verifies ShuffleSnap layout invariants (bijection, bounds, squared-displacement reduction)
- *   8. Writes public/data/fonts.json
+ *      on representative faces and computes perceptually uniform JzCzhz cluster colors
+ *   6. Projects the base map via style-compass-oriented UMAP + ShuffleSnap
+ *   7. Projects each weight slice (100..900) using genuine per-weight FontCLIP features
+ *      with style-hinting alignment (or selected --mode) + ShuffleSnap
+ *   8. Verifies ShuffleSnap layout invariants and writes public/data/fonts.json
+ *
+ * CLI flags:
+ *   --cache-only              Reuse .cache/fontclip-catalog-v1.json & fontclip-features-v1.json
+ *   --mode=<mode>             style-hinted | procrustes | transform | baseline (default: style-hinted)
+ *   --anchor-strength=<num>   Linearly decayed anchor pull for style-hinted mode (default: 0.25)
+ *   --standardize-base        Z-score 35-D features before base UMAP (default: true except baseline)
+ *   --no-standardize-base     Use raw 35-D features before base UMAP
  */
 
 import crypto from 'node:crypto';
@@ -29,13 +34,16 @@ import * as ort from 'onnxruntime-node';
 import opentype from 'opentype.js';
 import {
   HOGGlyphFeatureExtractor,
-  labelFontClipClusters,
-  normalizePoints,
-  runAHC,
   ShuffleSnapLayout,
   UMAPReducer,
+  computeStyleHintedInit,
+  labelFontClipClusters,
+  normalizePoints,
+  normalizePointsUnitSquare,
+  orientToStyleCompass,
+  runAHC,
 } from '../src/pipeline/index.ts';
-import type { GlyphFeatureInput } from '../src/pipeline/index.ts';
+import type { GlyphFeatureInput, Point2D } from '../src/pipeline/index.ts';
 import { formatWeightStyle, WEIGHT_STEPS } from '../src/types/font.ts';
 import type {
   FontDataset,
@@ -48,6 +56,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT_PATH = path.join(ROOT, 'public', 'data', 'fonts.json');
 const CACHE_DIR = path.join(ROOT, '.cache', 'google-fonts-pangram-ttf');
+const FEATURE_CACHE_PATH = path.join(
+  ROOT,
+  '.cache',
+  'fontclip-features-v1.json',
+);
+const CATALOG_CACHE_PATH = path.join(
+  ROOT,
+  '.cache',
+  'fontclip-catalog-v1.json',
+);
 
 const DEFAULT_FONTCLIP_DIR = path.join(
   os.homedir(),
@@ -111,15 +129,13 @@ const FONTCLIP_ATTRIBUTES = [
   'wide',
 ] as const;
 
-interface GoogleFontMetaFamily {
-  family: string;
-  category?: string;
-  subsets?: string[];
-  popularity?: number;
-  fonts?: Record<string, unknown>;
-}
+export type PrecomputeMode =
+  | 'style-hinted'
+  | 'procrustes'
+  | 'transform'
+  | 'baseline';
 
-interface CandidateFont {
+export interface CandidateFont {
   id: string;
   family: string;
   weight: number;
@@ -128,6 +144,14 @@ interface CandidateFont {
   style: FontStyle;
   weightLabel: string;
   category: string;
+}
+
+interface GoogleFontMetaFamily {
+  family: string;
+  category?: string;
+  subsets?: string[];
+  popularity?: number;
+  fonts?: Record<string, unknown>;
 }
 
 interface FontFaceEntry {
@@ -140,6 +164,82 @@ interface FontFaceEntry {
 interface AttributeDirectionsFile {
   dim: number;
   attributes: Record<string, { direction: number[] }>;
+}
+
+interface FeatureCacheEntry {
+  ttfSha1: string;
+  attrs35: number[];
+}
+
+interface FeatureCacheFile {
+  version: 1;
+  algorithm: string;
+  directionsSha1: string;
+  entries: Record<string, FeatureCacheEntry>;
+}
+
+interface CatalogCacheFile {
+  version: 1;
+  generatedAt: string;
+  algorithm: string;
+  candidates: CandidateFont[];
+  validFamilyIds: string[];
+  faceCountResolved: number;
+  faceCountExtracted: number;
+  faceCountFallback: number;
+}
+
+interface FaceRequest {
+  key: string;
+  family: string;
+  weight: number;
+  style: FontStyle;
+}
+
+interface CliArgs {
+  cacheOnly: boolean;
+  mode: PrecomputeMode;
+  anchorStrength: number;
+  standardizeBase: boolean | null;
+}
+
+function parseCliArgs(argv: readonly string[]): CliArgs {
+  let cacheOnly = false;
+  let mode: PrecomputeMode = 'style-hinted';
+  let anchorStrength = 0.25;
+  let standardizeBase: boolean | null = null;
+
+  for (const arg of argv) {
+    if (arg === '--cache-only') {
+      cacheOnly = true;
+    } else if (arg.startsWith('--mode=')) {
+      const val = arg.slice('--mode='.length);
+      if (
+        val === 'style-hinted' ||
+        val === 'procrustes' ||
+        val === 'transform' ||
+        val === 'baseline'
+      ) {
+        mode = val;
+      } else {
+        throw new Error(`Unsupported --mode: ${val}`);
+      }
+    } else if (arg.startsWith('--anchor-strength=')) {
+      const num = Number(arg.slice('--anchor-strength='.length));
+      if (!Number.isFinite(num) || num < 0) {
+        throw new Error(`Invalid --anchor-strength: ${arg}`);
+      }
+      anchorStrength = num;
+    } else if (arg === '--standardize-base') {
+      standardizeBase = true;
+    } else if (arg === '--no-standardize-base') {
+      standardizeBase = false;
+    } else {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    }
+  }
+
+  return { cacheOnly, mode, anchorStrength, standardizeBase };
 }
 
 function parseFontFaceCSS(css: string): FontFaceEntry[] {
@@ -201,26 +301,107 @@ function pickRepresentativeVariantKey(
   return fontKeys[0] ?? null;
 }
 
-async function fetchSubsetUrls(
+function buildFamilyAxes(candidate: CandidateFont): FaceRequest[] {
+  const byKey = new Map<string, FaceRequest>();
+  for (const w of candidate.availableWeights) {
+    if ((WEIGHT_STEPS as readonly number[]).includes(w)) {
+      const key = `${candidate.family}:${w}:normal`;
+      byKey.set(key, {
+        key,
+        family: candidate.family,
+        weight: w,
+        style: 'normal',
+      });
+    }
+  }
+  // Ensure canonical representative face is always requested (handles italic-only families)
+  if (!byKey.has(candidate.id)) {
+    byKey.set(candidate.id, {
+      key: candidate.id,
+      family: candidate.family,
+      weight: candidate.weight,
+      style: candidate.style,
+    });
+  }
+  return Array.from(byKey.values()).sort((a, b) => {
+    if (a.style !== b.style) return a.style === 'normal' ? -1 : 1;
+    return a.weight - b.weight;
+  });
+}
+
+function formatFamilyParam(
+  family: string,
+  axes: readonly FaceRequest[],
+): string {
+  const encoded = encodeURIComponent(family).replace(/%20/g, '+');
+  const pairs = axes.map((a) => `${a.style === 'italic' ? 1 : 0},${a.weight}`);
+  return `family=${encoded}:ital,wght@${pairs.join(';')}`;
+}
+
+async function fetchSubsetUrlsForFamilies(
   candidates: readonly CandidateFont[],
-): Promise<Map<string, string>> {
+): Promise<{ urlMap: Map<string, string>; allRequests: FaceRequest[] }> {
   const urlMap = new Map<string, string>();
-  const BATCH_SIZE = 12;
-  const chunks: CandidateFont[][] = [];
-  for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
-    chunks.push(candidates.slice(i, i + BATCH_SIZE));
+  const allRequests: FaceRequest[] = [];
+  const encodedText = encodeURIComponent(PANGRAM_UNIQUE_CHARS);
+  const basePrefix = 'https://fonts.googleapis.com/css2?';
+  const suffix = `&text=${encodedText}`;
+  const MAX_URL_LEN = 1400;
+  const MAX_FAMILIES_PER_BATCH = 12;
+
+  const familyItems: {
+    candidate: CandidateFont;
+    axes: FaceRequest[];
+    param: string;
+  }[] = [];
+
+  for (const candidate of candidates) {
+    const axes = buildFamilyAxes(candidate);
+    allRequests.push(...axes);
+    familyItems.push({
+      candidate,
+      axes,
+      param: formatFamilyParam(candidate.family, axes),
+    });
   }
 
-  const encodedText = encodeURIComponent(PANGRAM_UNIQUE_CHARS);
+  const chunks: (typeof familyItems)[] = [];
+  let current: typeof familyItems = [];
+  let currentLen = basePrefix.length + suffix.length;
+
+  for (const item of familyItems) {
+    const extraLen = item.param.length + (current.length > 0 ? 1 : 0);
+    if (
+      current.length > 0 &&
+      (current.length >= MAX_FAMILIES_PER_BATCH ||
+        currentLen + extraLen > MAX_URL_LEN)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentLen = basePrefix.length + suffix.length;
+    }
+    current.push(item);
+    currentLen += item.param.length + (current.length > 1 ? 1 : 0);
+  }
+  if (current.length > 0) chunks.push(current);
+
+  async function fetchSingleFace(req: FaceRequest): Promise<void> {
+    const param = formatFamilyParam(req.family, [req]);
+    const singleUrl = `${basePrefix}${param}${suffix}`;
+    try {
+      const res = await fetch(singleUrl);
+      if (!res.ok) return;
+      const css = await res.text();
+      for (const face of parseFontFaceCSS(css)) {
+        urlMap.set(`${face.family}:${face.weight}:${face.style}`, face.url);
+      }
+    } catch {
+      // Ignore unreachable face
+    }
+  }
 
   await runPool(chunks, 8, async (chunk) => {
-    const params = chunk.map((c) => {
-      const encoded = encodeURIComponent(c.family).replace(/%20/g, '+');
-      const ital = c.style === 'italic' ? 1 : 0;
-      return `family=${encoded}:ital,wght@${ital},${c.weight}`;
-    });
-    const cssUrl = `https://fonts.googleapis.com/css2?${params.join('&')}&text=${encodedText}`;
-
+    const cssUrl = `${basePrefix}${chunk.map((c) => c.param).join('&')}${suffix}`;
     try {
       const res = await fetch(cssUrl);
       if (res.ok) {
@@ -228,38 +409,59 @@ async function fetchSubsetUrls(
         for (const face of parseFontFaceCSS(css)) {
           urlMap.set(`${face.family}:${face.weight}:${face.style}`, face.url);
         }
+        // Retry any missing individual axes from partial responses
+        for (const item of chunk) {
+          for (const req of item.axes) {
+            if (!urlMap.has(req.key)) {
+              await fetchSingleFace(req);
+            }
+          }
+        }
         return;
       }
     } catch {
-      // Fall back to individual queries
+      // Fall back to per-family requests
     }
 
-    for (const c of chunk) {
-      const encoded = encodeURIComponent(c.family).replace(/%20/g, '+');
-      const ital = c.style === 'italic' ? 1 : 0;
-      const singleUrl = `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@${ital},${c.weight}&text=${encodedText}`;
+    for (const item of chunk) {
+      const familyUrl = `${basePrefix}${item.param}${suffix}`;
+      let ok = false;
       try {
-        const singleRes = await fetch(singleUrl);
-        if (!singleRes.ok) continue;
-        const css = await singleRes.text();
-        for (const face of parseFontFaceCSS(css)) {
-          urlMap.set(`${face.family}:${face.weight}:${face.style}`, face.url);
+        const res = await fetch(familyUrl);
+        if (res.ok) {
+          const css = await res.text();
+          for (const face of parseFontFaceCSS(css)) {
+            urlMap.set(`${face.family}:${face.weight}:${face.style}`, face.url);
+          }
+          ok = true;
         }
       } catch {
-        // Ignore unreachable family
+        // Fall through to single-face fallback
+      }
+
+      for (const req of item.axes) {
+        if (!ok || !urlMap.has(req.key)) {
+          await fetchSingleFace(req);
+        }
       }
     }
   });
 
-  return urlMap;
+  return { urlMap, allRequests };
 }
 
-async function downloadTtfCached(url: string): Promise<ArrayBuffer> {
-  const hash = crypto.createHash('sha1').update(url).digest('hex');
-  const cachePath = path.join(CACHE_DIR, `${hash}.ttf`);
+async function downloadTtfCached(
+  url: string,
+): Promise<{ buf: ArrayBuffer; sha1: string }> {
+  const urlHash = crypto.createHash('sha1').update(url).digest('hex');
+  const cachePath = path.join(CACHE_DIR, `${urlHash}.ttf`);
   try {
-    const buf = await fs.readFile(cachePath);
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    const raw = await fs.readFile(cachePath);
+    const sha1 = crypto.createHash('sha1').update(raw).digest('hex');
+    return {
+      buf: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+      sha1,
+    };
   } catch {
     // Cache miss
   }
@@ -267,8 +469,10 @@ async function downloadTtfCached(url: string): Promise<ArrayBuffer> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const ab = await res.arrayBuffer();
-  await fs.writeFile(cachePath, Buffer.from(ab));
-  return ab;
+  const nodeBuf = Buffer.from(ab);
+  await fs.writeFile(cachePath, nodeBuf);
+  const sha1 = crypto.createHash('sha1').update(nodeBuf).digest('hex');
+  return { buf: ab, sha1 };
 }
 
 /**
@@ -417,6 +621,10 @@ async function runFontCLIPInference(
       for (let d = 0; d < dim; d++) vec[d] /= norm;
       embeddings[start + b] = vec;
     }
+
+    if (start > 0 && start % 800 === 0) {
+      console.log(`    FontCLIP progress: ${start}/${images.length}`);
+    }
   }
 
   await session.release();
@@ -441,7 +649,7 @@ function projectToAttributeScores(
     axes.map((axis) => {
       let dot = 0;
       for (let i = 0; i < axis.length; i++) dot += emb[i] * axis[i];
-      return dot;
+      return Number(dot.toFixed(6));
     }),
   );
 }
@@ -451,11 +659,12 @@ function verifyShuffleSnap(
   cells: readonly { col: number; row: number }[],
   cols: number,
   rows: number,
+  label = 'base',
 ): void {
   const n = points.length;
   if (cells.length !== n) {
     throw new Error(
-      `ShuffleSnap output length mismatch: ${cells.length} !== ${n}`,
+      `ShuffleSnap [${label}] output length mismatch: ${cells.length} !== ${n}`,
     );
   }
 
@@ -466,11 +675,15 @@ function verifyShuffleSnap(
   for (let i = 0; i < n; i++) {
     const { col, row } = cells[i];
     if (col < 0 || col >= cols || row < 0 || row >= rows) {
-      throw new Error(`ShuffleSnap cell out of bounds: (${col}, ${row})`);
+      throw new Error(
+        `ShuffleSnap [${label}] cell out of bounds: (${col}, ${row})`,
+      );
     }
     const key = row * cols + col;
     if (seen.has(key)) {
-      throw new Error(`ShuffleSnap cell collision at (${col}, ${row})`);
+      throw new Error(
+        `ShuffleSnap [${label}] cell collision at (${col}, ${row})`,
+      );
     }
     seen.add(key);
     const dx = px[i] - col;
@@ -478,173 +691,349 @@ function verifyShuffleSnap(
     snappedTotalSq += dx * dx + dy * dy;
   }
 
-  // Compare against expected random assignment squared displacement
   const meanRms = Math.sqrt(snappedTotalSq / n);
   const randomExpectedRms = Math.sqrt((cols * cols + rows * rows) / 6);
   const reductionPct = (1 - meanRms / randomExpectedRms) * 100;
   console.log(
-    `    ShuffleSnap verified: ${n} unique cells, RMS displacement = ${meanRms.toFixed(3)} cells (${reductionPct.toFixed(1)}% below random baseline).`,
+    `    ShuffleSnap [${label}] verified: ${n} unique cells (${cols}x${rows}), RMS = ${meanRms.toFixed(3)} cells (${reductionPct.toFixed(1)}% below random).`,
   );
 }
 
+async function readJsonIfExists<T>(filePath: string): Promise<T | null> {
+  try {
+    const raw = await fs.readFile(filePath, 'utf-8');
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
+  const args = parseCliArgs(process.argv.slice(2));
+  const standardizeBase = args.standardizeBase ?? args.mode !== 'baseline';
+
   await fs.mkdir(CACHE_DIR, { recursive: true });
 
-  console.log(
-    '1/6 Fetching Google Fonts metadata (1 representative Regular face per family)...',
-  );
-  const res = await fetch('https://fonts.google.com/metadata/fonts');
-  if (!res.ok) throw new Error(`Metadata fetch failed: HTTP ${res.status}`);
-  let text = await res.text();
-  if (text.startsWith(")]}'")) {
-    text = text.slice(text.indexOf('\n') + 1);
-  }
-  const meta = JSON.parse(text) as {
-    familyMetadataList?: GoogleFontMetaFamily[];
-  };
-  const families = meta.familyMetadataList ?? [];
-
-  const latinFamilies = families
-    .filter((f) => {
-      if (!f.subsets || !f.subsets.includes('latin')) return false;
-      if (
-        /material|symbols|icons|barcode|emoji|flow|redacted|wavefont|linefont|yarndings/i.test(
-          f.family,
-        )
-      ) {
-        return false;
-      }
-      return true;
-    })
-    .sort((a, b) => (a.popularity ?? 9999) - (b.popularity ?? 9999));
-
-  const candidates: CandidateFont[] = [];
-  for (const fam of latinFamilies) {
-    const fontKeys = Object.keys(fam.fonts ?? {});
-    const key = pickRepresentativeVariantKey(fontKeys);
-    if (!key) continue;
-    const isItalic = key.endsWith('i');
-    const weight = parseInt(key, 10) || 400;
-    const style: FontStyle = isItalic ? 'italic' : 'normal';
-    const rawCat = (fam.category ?? 'sans-serif').toLowerCase();
-    const category = rawCat === 'sans serif' ? 'sans-serif' : rawCat;
-
-    const uprightWeights = Array.from(
-      new Set(
-        fontKeys
-          .filter((k) => !k.endsWith('i'))
-          .map((k) => parseInt(k, 10))
-          .filter((w) => Number.isFinite(w) && w >= 100 && w <= 900),
-      ),
-    ).sort((a, b) => a - b);
-
-    const subsets = (fam.subsets ?? []).filter((s) => s !== 'menu');
-
-    candidates.push({
-      id: `${fam.family}:${weight}:${style}`,
-      family: fam.family,
-      weight,
-      availableWeights: uprightWeights.length > 0 ? uprightWeights : [weight],
-      subsets,
-      style,
-      weightLabel: formatWeightStyle(weight, style),
-      category,
-    });
-  }
-
-  console.log(
-    `2/6 Resolving pangram TTF subsets for ${candidates.length} families...`,
-  );
-  const urlMap = await fetchSubsetUrls(candidates);
-  const resolvable = candidates.filter((c) => urlMap.has(c.id));
-
-  console.log(
-    `3/6 Rendering FontCLIP 4-line pangrams (224x224) for ${resolvable.length} families...`,
-  );
-  const tRender = performance.now();
-  const rendered = await runPool(resolvable, 24, async (candidate) => {
-    const url = urlMap.get(candidate.id);
-    if (!url) return null;
-    try {
-      const buf = await downloadTtfCached(url);
-      const img = renderPangramImage(buf);
-      if (!img) return null;
-      return { candidate, img };
-    } catch {
-      return null;
-    }
-  });
-
-  const valid = rendered.filter(
-    (e): e is { candidate: CandidateFont; img: Float32Array } => e !== null,
-  );
-  console.log(
-    `    Rendered ${valid.length} pangram images in ${((performance.now() - tRender) / 1000).toFixed(2)}s.`,
-  );
-
-  // 4. Feature extraction: FontCLIP ViT-B/32 ONNX (preferred) with HOG fallback
-  const modelDir = process.env.FONTCLIP_MODEL_DIR || DEFAULT_FONTCLIP_DIR;
-  const modelPath = path.join(modelDir, 'model.onnx');
-  const directionsPath = path.join(modelDir, 'attribute_directions.json');
-
-  let featureMatrix: number[][];
+  let validCandidates: CandidateFont[];
+  let featureEntries: Record<string, FeatureCacheEntry>;
   let featureAlgorithmName: string;
 
-  const hasFontCLIP = await fs
-    .access(modelPath)
-    .then(() => true)
-    .catch(() => false);
-
-  if (hasFontCLIP) {
+  if (args.cacheOnly) {
     console.log(
-      `4/6 Running FontCLIP ViT-B/32 ONNX inference on ${valid.length} pangrams...`,
+      '1-4/7 Loading cached catalog and per-weight FontCLIP features (--cache-only)...',
     );
-    const tInf = performance.now();
-    const embeddings = await runFontCLIPInference(
-      modelPath,
-      valid.map((v) => v.img),
-    );
+    const catalog =
+      await readJsonIfExists<CatalogCacheFile>(CATALOG_CACHE_PATH);
+    const featCache =
+      await readJsonIfExists<FeatureCacheFile>(FEATURE_CACHE_PATH);
+    if (!catalog || !featCache) {
+      throw new Error(
+        'Missing .cache/fontclip-catalog-v1.json or .cache/fontclip-features-v1.json. Run without --cache-only first.',
+      );
+    }
+    const validSet = new Set(catalog.validFamilyIds);
+    validCandidates = catalog.candidates.filter((c) => validSet.has(c.id));
+    featureEntries = featCache.entries;
+    featureAlgorithmName = featCache.algorithm;
     console.log(
-      `    FontCLIP inference completed in ${((performance.now() - tInf) / 1000).toFixed(2)}s.`,
+      `    Loaded ${validCandidates.length} families and ${Object.keys(featureEntries).length} cached face vectors.`,
+    );
+  } else {
+    console.log(
+      '1/7 Fetching Google Fonts metadata (all upright weights 100..900 per Latin family)...',
+    );
+    const res = await fetch('https://fonts.google.com/metadata/fonts');
+    if (!res.ok) throw new Error(`Metadata fetch failed: HTTP ${res.status}`);
+    let text = await res.text();
+    if (text.startsWith(")]}'")) {
+      text = text.slice(text.indexOf('\n') + 1);
+    }
+    const meta = JSON.parse(text) as {
+      familyMetadataList?: GoogleFontMetaFamily[];
+    };
+    const families = meta.familyMetadataList ?? [];
+
+    const latinFamilies = families
+      .filter((f) => {
+        if (!f.subsets || !f.subsets.includes('latin')) return false;
+        if (
+          /material|symbols|icons|barcode|emoji|flow|redacted|wavefont|linefont|yarndings/i.test(
+            f.family,
+          )
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.popularity ?? 9999) - (b.popularity ?? 9999));
+
+    const candidates: CandidateFont[] = [];
+    for (const fam of latinFamilies) {
+      const fontKeys = Object.keys(fam.fonts ?? {});
+      const key = pickRepresentativeVariantKey(fontKeys);
+      if (!key) continue;
+      const isItalic = key.endsWith('i');
+      const weight = parseInt(key, 10) || 400;
+      const style: FontStyle = isItalic ? 'italic' : 'normal';
+      const rawCat = (fam.category ?? 'sans-serif').toLowerCase();
+      const category = rawCat === 'sans serif' ? 'sans-serif' : rawCat;
+
+      const uprightWeights = Array.from(
+        new Set(
+          fontKeys
+            .filter((k) => !k.endsWith('i'))
+            .map((k) => parseInt(k, 10))
+            .filter((w) => Number.isFinite(w) && w >= 100 && w <= 900),
+        ),
+      ).sort((a, b) => a - b);
+
+      const subsets = (fam.subsets ?? []).filter((s) => s !== 'menu');
+
+      candidates.push({
+        id: `${fam.family}:${weight}:${style}`,
+        family: fam.family,
+        weight,
+        availableWeights: uprightWeights.length > 0 ? uprightWeights : [weight],
+        subsets,
+        style,
+        weightLabel: formatWeightStyle(weight, style),
+        category,
+      });
+    }
+
+    console.log(
+      `2/7 Resolving pangram TTF subsets for all upright weights across ${candidates.length} families...`,
+    );
+    const { urlMap, allRequests } =
+      await fetchSubsetUrlsForFamilies(candidates);
+    const resolvable = allRequests.filter((r) => urlMap.has(r.key));
+    console.log(
+      `    Resolved ${resolvable.length}/${allRequests.length} face subset URLs.`,
     );
 
+    const modelDir = process.env.FONTCLIP_MODEL_DIR || DEFAULT_FONTCLIP_DIR;
+    const modelPath = path.join(modelDir, 'model.onnx');
+    const directionsPath = path.join(modelDir, 'attribute_directions.json');
+
+    const hasFontCLIP = await fs
+      .access(modelPath)
+      .then(() => true)
+      .catch(() => false);
     const hasDirections = await fs
       .access(directionsPath)
       .then(() => true)
       .catch(() => false);
 
-    if (hasDirections) {
-      const dirJson = JSON.parse(
-        await fs.readFile(directionsPath, 'utf-8'),
-      ) as AttributeDirectionsFile;
-      featureMatrix = projectToAttributeScores(embeddings, dirJson);
-      featureAlgorithmName = 'fontclip-vit-b32-pangram-35attr';
+    if (!hasFontCLIP || !hasDirections) {
+      console.log(
+        '3-4/7 FontCLIP ONNX or attribute_directions.json not found; falling back to HOGGlyphFeatureExtractor...',
+      );
+      const tRender = performance.now();
+      const rendered = await runPool(resolvable, 24, async (req) => {
+        const url = urlMap.get(req.key);
+        if (!url) return null;
+        try {
+          const { buf, sha1 } = await downloadTtfCached(url);
+          const img = renderPangramImage(buf);
+          if (!img) return null;
+          return { key: req.key, sha1, img };
+        } catch {
+          return null;
+        }
+      });
+      const validRendered = rendered.filter(
+        (e): e is { key: string; sha1: string; img: Float32Array } =>
+          e !== null,
+      );
+      const hogInputs: GlyphFeatureInput[] = validRendered.map((v) => {
+        const ink = new Float32Array(v.img.length);
+        for (let i = 0; i < ink.length; i++) ink[i] = 1 - v.img[i];
+        return {
+          glyphs: [
+            { width: MODEL_INPUT_SIZE, height: MODEL_INPUT_SIZE, data: ink },
+          ],
+        };
+      });
+      const extractor = new HOGGlyphFeatureExtractor();
+      const matrix = extractor.extract(hogInputs);
+      featureEntries = {};
+      for (let i = 0; i < validRendered.length; i++) {
+        featureEntries[validRendered[i].key] = {
+          ttfSha1: validRendered[i].sha1,
+          attrs35: matrix[i],
+        };
+      }
+      featureAlgorithmName = extractor.name;
+      console.log(
+        `    Rendered & extracted ${validRendered.length} HOG faces in ${((performance.now() - tRender) / 1000).toFixed(2)}s.`,
+      );
     } else {
-      featureMatrix = embeddings;
-      featureAlgorithmName = 'fontclip-vit-b32-pangram-512d';
-    }
-  } else {
-    console.log(
-      '4/6 FontCLIP ONNX not found locally; falling back to HOGGlyphFeatureExtractor...',
-    );
-    const hogInputs: GlyphFeatureInput[] = valid.map((v) => {
-      // Convert white-bg [0..1] to ink intensity [0..1]
-      const ink = new Float32Array(v.img.length);
-      for (let i = 0; i < ink.length; i++) ink[i] = 1 - v.img[i];
-      return {
-        glyphs: [
-          { width: MODEL_INPUT_SIZE, height: MODEL_INPUT_SIZE, data: ink },
-        ],
+      const dirRaw = await fs.readFile(directionsPath);
+      const directionsSha1 = crypto
+        .createHash('sha1')
+        .update(dirRaw)
+        .digest('hex');
+      const dirJson = JSON.parse(
+        dirRaw.toString('utf-8'),
+      ) as AttributeDirectionsFile;
+      featureAlgorithmName = 'fontclip-vit-b32-pangram-35attr';
+
+      const prevCache =
+        await readJsonIfExists<FeatureCacheFile>(FEATURE_CACHE_PATH);
+      featureEntries =
+        prevCache &&
+        prevCache.version === 1 &&
+        prevCache.algorithm === featureAlgorithmName &&
+        prevCache.directionsSha1 === directionsSha1
+          ? { ...prevCache.entries }
+          : {};
+
+      console.log(
+        `3/7 Downloading TTFs & rendering FontCLIP 4-line pangrams (cache entries: ${Object.keys(featureEntries).length})...`,
+      );
+      const tRender = performance.now();
+      let cacheHits = 0;
+      let renderFailures = 0;
+      const toInfer: { key: string; sha1: string; img: Float32Array }[] = [];
+
+      const results = await runPool(resolvable, 24, async (req) => {
+        const url = urlMap.get(req.key);
+        if (!url) return null;
+        try {
+          const { buf, sha1 } = await downloadTtfCached(url);
+          const existing = featureEntries[req.key];
+          if (
+            existing &&
+            existing.ttfSha1 === sha1 &&
+            existing.attrs35.length > 0
+          ) {
+            return { kind: 'hit' as const };
+          }
+          const img = renderPangramImage(buf);
+          if (!img) return { kind: 'fail' as const };
+          return { kind: 'infer' as const, key: req.key, sha1, img };
+        } catch {
+          return { kind: 'fail' as const };
+        }
+      });
+
+      for (const r of results) {
+        if (!r || r.kind === 'fail') {
+          renderFailures += 1;
+        } else if (r.kind === 'hit') {
+          cacheHits += 1;
+        } else {
+          toInfer.push({ key: r.key, sha1: r.sha1, img: r.img });
+        }
+      }
+
+      console.log(
+        `    TTF/render stage done in ${((performance.now() - tRender) / 1000).toFixed(2)}s (hits=${cacheHits}, toInfer=${toInfer.length}, failed=${renderFailures}).`,
+      );
+
+      if (toInfer.length > 0) {
+        console.log(
+          `4/7 Running FontCLIP ViT-B/32 ONNX inference on ${toInfer.length} faces...`,
+        );
+        const tInf = performance.now();
+        const embeddings = await runFontCLIPInference(
+          modelPath,
+          toInfer.map((item) => item.img),
+        );
+        const attrs = projectToAttributeScores(embeddings, dirJson);
+        for (let i = 0; i < toInfer.length; i++) {
+          featureEntries[toInfer[i].key] = {
+            ttfSha1: toInfer[i].sha1,
+            attrs35: attrs[i],
+          };
+        }
+        console.log(
+          `    FontCLIP inference completed in ${((performance.now() - tInf) / 1000).toFixed(2)}s.`,
+        );
+      } else {
+        console.log(
+          '4/7 All face vectors loaded from cache; skipping ONNX inference.',
+        );
+      }
+
+      const featCacheOut: FeatureCacheFile = {
+        version: 1,
+        algorithm: featureAlgorithmName,
+        directionsSha1,
+        entries: featureEntries,
       };
-    });
-    const extractor = new HOGGlyphFeatureExtractor();
-    featureMatrix = extractor.extract(hogInputs);
-    featureAlgorithmName = extractor.name;
+      await fs.writeFile(FEATURE_CACHE_PATH, JSON.stringify(featCacheOut));
+    }
+
+    validCandidates = candidates.filter((c) => Boolean(featureEntries[c.id]));
+
+    let extractedWeightFaces = 0;
+    let fallbackWeightFaces = 0;
+    for (const c of validCandidates) {
+      for (const w of WEIGHT_STEPS) {
+        if (!c.availableWeights.includes(w)) continue;
+        const wKey = `${c.family}:${w}:normal`;
+        if (featureEntries[wKey]) extractedWeightFaces += 1;
+        else fallbackWeightFaces += 1;
+      }
+    }
+
+    const totalExpected = extractedWeightFaces + fallbackWeightFaces;
+    const covPct =
+      totalExpected > 0 ? (extractedWeightFaces / totalExpected) * 100 : 0;
+    console.log(
+      `    Coverage across weights 100..900: ${extractedWeightFaces}/${totalExpected} genuine (${covPct.toFixed(2)}%), ${fallbackWeightFaces} fallback to representative.`,
+    );
+
+    const catalogOut: CatalogCacheFile = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      algorithm: featureAlgorithmName,
+      candidates,
+      validFamilyIds: validCandidates.map((c) => c.id),
+      faceCountResolved: resolvable.length,
+      faceCountExtracted: extractedWeightFaces,
+      faceCountFallback: fallbackWeightFaces,
+    };
+    await fs.writeFile(CATALOG_CACHE_PATH, JSON.stringify(catalogOut));
   }
+
+  // Coverage report & variable font sanity check
+  let genuineCount = 0;
+  let fallbackCount = 0;
+  for (const c of validCandidates) {
+    for (const w of WEIGHT_STEPS) {
+      if (!c.availableWeights.includes(w)) continue;
+      if (featureEntries[`${c.family}:${w}:normal`]) genuineCount += 1;
+      else fallbackCount += 1;
+    }
+  }
+  const totalWeightFaces = genuineCount + fallbackCount;
+  console.log(
+    `    Dataset families: ${validCandidates.length}, per-weight faces: ${genuineCount}/${totalWeightFaces} genuine (${((genuineCount / Math.max(1, totalWeightFaces)) * 100).toFixed(2)}%), ${fallbackCount} fallback.`,
+  );
+
+  const thinIdx = FONTCLIP_ATTRIBUTES.indexOf('thin');
+  const strongIdx = FONTCLIP_ATTRIBUTES.indexOf('strong');
+  if (thinIdx >= 0 && strongIdx >= 0) {
+    for (const sampleWeight of [100, 400, 900]) {
+      const sample = featureEntries[`Inter:${sampleWeight}:normal`];
+      if (sample) {
+        console.log(
+          `    Sanity Inter:${sampleWeight} -> thin=${sample.attrs35[thinIdx].toFixed(4)}, strong=${sample.attrs35[strongIdx].toFixed(4)}`,
+        );
+      }
+    }
+  }
+
+  const featureMatrix = validCandidates.map(
+    (c) => featureEntries[c.id].attrs35,
+  );
+  const categories = validCandidates.map((c) => c.category);
 
   // 5. AHC matching FontCluster's default .fontclusterdoc (z-scored, complete linkage, threshold 0.25)
   console.log(
-    '5/6 Running Complete-Linkage AHC (z-scored, threshold=0.25, JzCzhz colors) + UMAP + ShuffleSnap...',
+    '5/7 Running Complete-Linkage AHC (z-scored, threshold=0.25, JzCzhz colors)...',
   );
   const tCluster = performance.now();
   const ahc = runAHC(featureMatrix, {
@@ -659,29 +1048,56 @@ async function main() {
           ahc.labels,
           featureMatrix,
           FONTCLIP_ATTRIBUTES,
-          valid.map((v) => v.candidate.category),
+          categories,
         )
-      : valid.map((v) => `${v.candidate.category}-ish`);
+      : categories.map((cat) => `${cat}-ish`);
   console.log(
     `    AHC produced ${ahc.clusterCount} clusters (cutHeight=${ahc.cutHeight.toFixed(4)}) in ${((performance.now() - tCluster) / 1000).toFixed(2)}s.`,
   );
 
-  // Standardize features identically before UMAP so 2D proximity aligns tightly with AHC clusters
-  const cols = Math.ceil(Math.sqrt(valid.length));
-  const rows = Math.ceil(valid.length / cols);
-
+  // 6. Base UMAP + ShuffleSnap
+  console.log(
+    `6/7 Projecting base map (mode=${args.mode}, standardizeBase=${standardizeBase}, anchorStrength=${args.anchorStrength}) + ShuffleSnap...`,
+  );
+  const cols = Math.ceil(Math.sqrt(validCandidates.length));
+  const rows = Math.ceil(validCandidates.length / cols);
   const tLayout = performance.now();
-  const reducer = new UMAPReducer({
+
+  const baseReducer = new UMAPReducer({
     nNeighbors: 15,
     minDist: 0.12,
     nEpochs: 350,
     pcaPreDims: 35,
     seed: 42,
   });
-  const points = reducer.project(featureMatrix);
+
+  let baseRawPoints: Point2D[];
+  let basePoints: Point2D[];
+  let fittedBaseModel: ReturnType<UMAPReducer['fitAndTransformModel']> | null =
+    null;
+
+  if (args.mode === 'baseline') {
+    const res = baseReducer.projectWithHints(featureMatrix, {
+      standardize: standardizeBase,
+    });
+    baseRawPoints = res.rawPoints;
+    basePoints = res.points;
+  } else {
+    const initPoints = computeStyleHintedInit(featureMatrix, categories);
+    const model = baseReducer.fitAndTransformModel(featureMatrix, {
+      standardize: standardizeBase,
+      initPoints,
+      initScale: 4.0,
+    });
+    baseRawPoints = orientToStyleCompass(model.rawPoints, categories);
+    basePoints = normalizePointsUnitSquare(baseRawPoints);
+    if (args.mode === 'transform') {
+      fittedBaseModel = model;
+    }
+  }
 
   const layoutEngine = new ShuffleSnapLayout();
-  const cells = layoutEngine.layout(points, {
+  const cells = layoutEngine.layout(basePoints, {
     cols,
     rows,
     seed: 0,
@@ -690,25 +1106,21 @@ async function main() {
     tol: 1e-12,
     normalize: 'bbox',
   });
-  console.log(
-    `    UMAP + ShuffleSnap (${cols}x${rows}) finished in ${((performance.now() - tLayout) / 1000).toFixed(2)}s.`,
-  );
+  verifyShuffleSnap(basePoints, cells, cols, rows, 'base');
 
-  verifyShuffleSnap(points, cells, cols, rows);
-
-  const fonts: FontVariant[] = valid.map((entry, i) => ({
-    id: entry.candidate.id,
-    family: entry.candidate.family,
-    weight: entry.candidate.weight,
-    availableWeights: entry.candidate.availableWeights,
-    subsets: entry.candidate.subsets,
-    style: entry.candidate.style,
-    weightLabel: entry.candidate.weightLabel,
-    category: entry.candidate.category,
+  const fonts: FontVariant[] = validCandidates.map((candidate, i) => ({
+    id: candidate.id,
+    family: candidate.family,
+    weight: candidate.weight,
+    availableWeights: candidate.availableWeights,
+    subsets: candidate.subsets,
+    style: candidate.style,
+    weightLabel: candidate.weightLabel,
+    category: candidate.category,
     gridX: cells[i].col,
     gridY: cells[i].row,
-    embedX: Number(points[i].x.toFixed(4)),
-    embedY: Number(points[i].y.toFixed(4)),
+    embedX: Number(basePoints[i].x.toFixed(4)),
+    embedY: Number(basePoints[i].y.toFixed(4)),
     clusterId: ahc.labels[i],
     clusterAngle: Number(ahc.colorAngles[i].toFixed(4)),
     clusterColor: ahc.rgbColors[i],
@@ -716,20 +1128,72 @@ async function main() {
     clusterLabel: clusterLabels[i],
   }));
 
-  // Build dedicated ShuffleSnap grid maps for each weight step (100..900)
+  // 7. Build dedicated ShuffleSnap grid maps for each weight step (100..900)
+  console.log('7/7 Building per-weight maps (100..900)...');
   const weightMaps: Record<string, WeightMapLayout> = {};
+
   for (const w of WEIGHT_STEPS) {
     const memberIndices: number[] = [];
-    const memberPoints: { x: number; y: number }[] = [];
+    const memberBaseRaw: Point2D[] = [];
+    const memberBaseNorm: Point2D[] = [];
+    const memberFeatures: number[][] = [];
+
     for (let i = 0; i < fonts.length; i++) {
-      if (fonts[i].availableWeights.includes(w)) {
-        memberIndices.push(i);
-        memberPoints.push(points[i]);
-      }
+      if (!fonts[i].availableWeights.includes(w)) continue;
+      memberIndices.push(i);
+      memberBaseRaw.push(baseRawPoints[i]);
+      memberBaseNorm.push(basePoints[i]);
+      const wKey = `${fonts[i].family}:${w}:normal`;
+      memberFeatures.push(featureEntries[wKey]?.attrs35 ?? featureMatrix[i]);
     }
+
+    let wPoints: Point2D[];
+    if (args.mode === 'baseline') {
+      wPoints = memberBaseNorm;
+    } else if (args.mode === 'procrustes') {
+      const wReducer = new UMAPReducer({
+        nNeighbors: 15,
+        minDist: 0.12,
+        nEpochs: 350,
+        pcaPreDims: 35,
+        seed: 42 + w,
+      });
+      wPoints = wReducer.projectWithHints(memberFeatures, {
+        standardize: true,
+        postAlignAnchors: memberBaseRaw,
+        postAlignAllowReflection: true,
+      }).points;
+    } else if (args.mode === 'transform' && fittedBaseModel) {
+      const tRes = fittedBaseModel.transform(memberFeatures, {
+        standardize: true,
+      });
+      const aligned = orientToStyleCompass(
+        tRes.rawPoints,
+        memberIndices.map((idx) => fonts[idx].category),
+      );
+      wPoints = normalizePointsUnitSquare(aligned);
+    } else {
+      const wReducer = new UMAPReducer({
+        nNeighbors: 15,
+        minDist: 0.12,
+        nEpochs: 350,
+        pcaPreDims: 35,
+        seed: 42,
+      });
+      wPoints = wReducer.projectWithHints(memberFeatures, {
+        standardize: true,
+        initPoints: memberBaseRaw,
+        anchorPoints: memberBaseRaw,
+        anchorStrength: args.anchorStrength,
+        postAlignAnchors: memberBaseRaw,
+        postAlignAllowReflection: true,
+        initScale: 4.0,
+      }).points;
+    }
+
     const wCols = Math.max(1, Math.ceil(Math.sqrt(memberIndices.length)));
     const wRows = Math.max(1, Math.ceil(memberIndices.length / wCols));
-    const wCells = layoutEngine.layout(memberPoints, {
+    const wCells = layoutEngine.layout(wPoints, {
       cols: wCols,
       rows: wRows,
       seed: 0,
@@ -738,6 +1202,8 @@ async function main() {
       tol: 1e-12,
       normalize: 'bbox',
     });
+    verifyShuffleSnap(wPoints, wCells, wCols, wRows, `w${w}`);
+
     weightMaps[String(w)] = {
       weight: w,
       gridCols: wCols,
@@ -750,10 +1216,23 @@ async function main() {
     };
   }
 
+  console.log(
+    `    Layout stage finished in ${((performance.now() - tLayout) / 1000).toFixed(2)}s.`,
+  );
+
+  const modeTag =
+    args.mode === 'style-hinted'
+      ? `style-hinted-umap-a${args.anchorStrength}`
+      : args.mode === 'procrustes'
+        ? 'procrustes-umap'
+        : args.mode === 'transform'
+          ? 'transform-umap'
+          : 'umap-2d';
+
   const dataset: FontDataset = {
-    version: '5.2.2',
+    version: '5.3.0',
     generatedAt: new Date().toISOString(),
-    algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${reducer.name}+${layoutEngine.name}`,
+    algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${modeTag}+${layoutEngine.name}`,
     gridCols: cols,
     gridRows: rows,
     totalFonts: fonts.length,
@@ -763,9 +1242,10 @@ async function main() {
   };
 
   await fs.mkdir(path.dirname(OUTPUT_PATH), { recursive: true });
-  await fs.writeFile(OUTPUT_PATH, JSON.stringify(dataset), 'utf-8');
+  await fs.writeFile(OUTPUT_PATH, JSON.stringify(dataset));
+  const stat = await fs.stat(OUTPUT_PATH);
   console.log(
-    `6/6 Wrote ${OUTPUT_PATH} (${fonts.length} families, ${cols}x${rows} grid, ${ahc.clusterCount} clusters).`,
+    `Done. Wrote ${OUTPUT_PATH} (${(stat.size / 1024).toFixed(1)} KB, ${fonts.length} families, ${ahc.clusterCount} clusters).`,
   );
 }
 

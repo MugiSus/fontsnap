@@ -14,7 +14,8 @@
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check",
-    "precompute": "node scripts/precompute-fonts.ts"
+    "precompute": "node scripts/precompute-fonts.ts",
+    "evaluate": "node scripts/evaluate-layout.ts"
   },
   "dependencies": {
     "@fontsource-variable/arimo": "^5.3.1",

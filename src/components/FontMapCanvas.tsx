@@ -59,6 +59,7 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
   let fontIdToIndex = new Map<string, number>();
   let currentMapWeight: WeightStep = 400;
   let hoveredFontIndex = -1;
+  let lastHandledFocusSeq = -1;
   let isKeyboardFocus = false;
   let lastInputWasKeyboard = false;
   const fisheye = new DualFisheyeController();
@@ -760,14 +761,27 @@ export function FontMapCanvas(props: FontMapCanvasProps) {
     scheduleRender();
   });
 
-  // Focus camera when user re-selects a font from Selection History
+  // Focus camera when user re-selects a font from Selection History or follows selection across weights
   createEffect(() => {
     const req = props.focusRequest;
-    if (!req || req.weight !== props.mapWeight) return;
+    if (
+      !req ||
+      req.seq === lastHandledFocusSeq ||
+      req.weight !== props.mapWeight
+    ) {
+      return;
+    }
     const idx = fontIdToIndex.get(req.fontId);
     if (idx !== undefined) {
       const target = props.fonts[idx];
-      if (target) camera.centerOnCell(target.gridX, target.gridY);
+      if (target) {
+        lastHandledFocusSeq = req.seq;
+        if (req.mode === 'ensureVisible') {
+          camera.ensureCellVisible(target.gridX, target.gridY);
+        } else {
+          camera.centerOnCell(target.gridX, target.gridY);
+        }
+      }
     }
   });
 

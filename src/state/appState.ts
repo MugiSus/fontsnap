@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from 'solid-js';
+import { batch, createMemo, createSignal } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import type {
   FontDataset,
@@ -25,6 +25,7 @@ export interface FocusRequest {
   fontId: string;
   weight: WeightStep;
   seq: number;
+  mode?: 'center' | 'ensureVisible';
 }
 
 export interface HistoryItem {
@@ -62,8 +63,10 @@ const MAX_HISTORY_ITEMS = 100;
  * - `activeMapWeight` switches the ShuffleSnap map to that weight's dedicated
  *   precomputed FontCLIP pangram grid, keeping spatial positions fixed across
  *   preview text edits so users build spatial memory.
- * - `selectedSelection` and `historySelections` store `(fontId, weight)` pairs so
- *   switching map weights never mutates History items or the selected Specimen.
+ * - `selectedSelection` and `historySelections` store `(fontId, weight)` pairs.
+ *   Switching map weights automatically re-selects the same family at the new
+ *   weight when available (leaving `historySelections` intact), and preserves
+ *   the current selection when the family does not exist in the new weight.
  */
 export function createFontExplorerState(): FontExplorerState {
   const [dataset, setDataset] = createSignal<FontDataset | null>(null);
@@ -179,7 +182,42 @@ export function createFontExplorerState(): FontExplorerState {
   };
 
   const setActiveMapWeight = (weight: WeightStep) => {
-    setActiveMapWeightSignal(weight);
+    if (weight === activeMapWeight()) return;
+    const current = selectedSelection();
+    const data = dataset();
+    const base = current ? fontById().get(current.fontId) : undefined;
+    const hasSameFontInWeight = (() => {
+      if (!current || !data || !base) return false;
+      const layout = data.weightMaps?.[String(weight)];
+      if (layout) {
+        return layout.entries.some(
+          ([datasetIdx]) => data.fonts[datasetIdx]?.id === current.fontId,
+        );
+      }
+      return base.availableWeights.includes(weight);
+    })();
+
+    batch(() => {
+      setActiveMapWeightSignal(weight);
+      if (current && base && hasSameFontInWeight) {
+        if (current.weight !== weight) {
+          setSelectedSelection({ fontId: current.fontId, weight });
+          fontLoader.request(
+            base,
+            resolveDisplayText(previewText(), base),
+            weight,
+            true,
+          );
+        }
+        focusSeq += 1;
+        setFocusRequest({
+          fontId: current.fontId,
+          weight,
+          seq: focusSeq,
+          mode: 'ensureVisible',
+        });
+      }
+    });
   };
 
   const commitSelection = (
@@ -216,6 +254,7 @@ export function createFontExplorerState(): FontExplorerState {
         fontId: selection.fontId,
         weight: selection.weight,
         seq: focusSeq,
+        mode: 'center',
       });
     }
   };

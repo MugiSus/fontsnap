@@ -10,11 +10,6 @@ export interface GridCell {
 
 export type NormalizeMode = 'bbox' | 'fit' | 'none';
 
-export interface FeatureExtractor<TInput> {
-  readonly name: string;
-  extract(items: readonly TInput[]): number[][];
-}
-
 export interface DimensionalityReducer {
   readonly name: string;
   project(features: readonly number[][]): Point2D[];

@@ -6,6 +6,12 @@ import {
 import { glyphTileCache } from '../services/glyphTileCache.ts';
 import { MAP_FISHEYE_CUTOFF_R } from './fisheyeMath.ts';
 import { TileRasterizer } from './glyphAtlasRasterizer.ts';
+import {
+  computeEmbedGridPos,
+  computeFontStagger,
+  evalShuffleInstanceState,
+  SHUFFLE_SHADOW_FADE_START,
+} from './shuffleMorph.ts';
 import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './webglShaders.ts';
 
 export const BASE_TILE_PX = 128;
@@ -23,12 +29,15 @@ const RASTER_BUDGET_IDLE_MS = 8.0;
 const RASTER_BUDGET_INTERACTIVE_MS = 3.0;
 const INSTANCE_VBO_RING_SIZE = 3;
 
-// Unified per-instance layout (10 floats = 40 bytes):
-// [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b, hiResSlot, isFallback]
-const INSTANCE_FLOATS = 10;
+// Unified per-instance layout (13 floats = 52 bytes):
+// [gridX, gridY, fontIndex, borderFlags, clusterId, r, g, b, hiResSlot, isFallback, embedCol, embedRow, stagger]
+const INSTANCE_FLOATS = 13;
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
 const HIRES_SLOT_OFFSET = 8;
 const FALLBACK_OFFSET = 9;
+const EMBED_COL_OFFSET = 10;
+const EMBED_ROW_OFFSET = 11;
+const STAGGER_OFFSET = 12;
 
 // Cluster badge atlas: 16x8 = 128 slots of 64x64 R8 tiles (512 KB VRAM)
 const BADGE_TILE_PX = 64;
@@ -56,6 +65,7 @@ export interface WebGLRenderState {
   selectedClusterId: number;
   hoveredIndex: number;
   keyboardFocus: boolean;
+  shuffleMorph?: number;
   fisheyeStrength?: number;
   fisheyeRadiusPx?: number;
   fisheyeFalloff?: number;
@@ -165,6 +175,7 @@ export class WebGLFontMapRenderer {
   private readonly uSelectedClusterId: WebGLUniformLocation | null;
   private readonly uHoveredIndex: WebGLUniformLocation | null;
   private readonly uKeyboardFocus: WebGLUniformLocation | null;
+  private readonly uShuffleMorph: WebGLUniformLocation | null;
   private readonly uShadowPass: WebGLUniformLocation | null;
   private readonly uPassWarped: WebGLUniformLocation | null;
   private readonly uBaseTilesPerSide: WebGLUniformLocation | null;
@@ -246,6 +257,7 @@ export class WebGLFontMapRenderer {
     );
     this.uHoveredIndex = gl.getUniformLocation(this.program, 'uHoveredIndex');
     this.uKeyboardFocus = gl.getUniformLocation(this.program, 'uKeyboardFocus');
+    this.uShuffleMorph = gl.getUniformLocation(this.program, 'uShuffleMorph');
     this.uShadowPass = gl.getUniformLocation(this.program, 'uShadowPass');
     this.uPassWarped = gl.getUniformLocation(this.program, 'uPassWarped');
     this.uBaseTilesPerSide = gl.getUniformLocation(
@@ -376,7 +388,7 @@ export class WebGLFontMapRenderer {
       gl.STATIC_DRAW,
     );
 
-    // Unified dynamic per-instance VBO ring (10 floats = 40 bytes)
+    // Unified dynamic per-instance VBO ring (13 floats = 52 bytes)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.frameInstanceVbos[0]);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribDivisor(1, 1);
@@ -386,6 +398,8 @@ export class WebGLFontMapRenderer {
     gl.vertexAttribDivisor(3, 1);
     gl.enableVertexAttribArray(4);
     gl.vertexAttribDivisor(4, 1);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribDivisor(5, 1);
     this.bindInstanceOffset(0);
 
     gl.bindVertexArray(null);
@@ -426,6 +440,7 @@ export class WebGLFontMapRenderer {
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, INSTANCE_STRIDE, base + 8);
     gl.vertexAttribPointer(3, 3, gl.FLOAT, false, INSTANCE_STRIDE, base + 20);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, INSTANCE_STRIDE, base + 32);
+    gl.vertexAttribPointer(5, 3, gl.FLOAT, false, INSTANCE_STRIDE, base + 40);
   }
 
   setFonts(
@@ -486,6 +501,13 @@ export class WebGLFontMapRenderer {
         (hasRightNeighbor ? 0 : 4) |
         (hasBottomNeighbor ? 0 : 8);
       const color = f.clusterColor ?? [0, 0, 0];
+      const embedPos = computeEmbedGridPos(
+        f.embedX,
+        f.embedY,
+        gridCols,
+        gridRows,
+      );
+      const stagger = computeFontStagger(f.embedX, f.embedY);
 
       const off = i * INSTANCE_FLOATS;
       master[off] = col;
@@ -498,6 +520,9 @@ export class WebGLFontMapRenderer {
       master[off + 7] = color[2];
       master[off + HIRES_SLOT_OFFSET] = -1;
       master[off + FALLBACK_OFFSET] = 0;
+      master[off + EMBED_COL_OFFSET] = embedPos.col;
+      master[off + EMBED_ROW_OFFSET] = embedPos.row;
+      master[off + STAGGER_OFFSET] = stagger;
     }
 
     this.masterInstanceBuf = master;
@@ -918,6 +943,9 @@ export class WebGLFontMapRenderer {
       dst[d + 7] = src[s + 7];
       dst[d + 8] = src[s + 8];
       dst[d + 9] = src[s + 9];
+      dst[d + 10] = src[s + 10];
+      dst[d + 11] = src[s + 11];
+      dst[d + 12] = src[s + 12];
     }
   }
 
@@ -953,8 +981,19 @@ export class WebGLFontMapRenderer {
     gl.uniform1f(this.uDpr, state.dpr);
     gl.uniform1f(this.uSelectedIndex, state.selectedIndex);
     gl.uniform1f(this.uSelectedClusterId, state.selectedClusterId);
+    const morph = state.shuffleMorph ?? 1.0;
+    const isMorphing = morph < 0.999;
+
+    if (isMorphing) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.BLEND);
+    }
+
     gl.uniform1f(this.uHoveredIndex, state.hoveredIndex);
     gl.uniform1f(this.uKeyboardFocus, state.keyboardFocus ? 1.0 : 0.0);
+    gl.uniform1f(this.uShuffleMorph, morph);
     gl.uniform1f(this.uBaseTilesPerSide, BASE_TILES_PER_SIDE);
     gl.uniform1f(this.uBaseTilesPerLayer, BASE_TILES_PER_LAYER);
     gl.uniform1f(this.uHiResTilesPerSide, HIRES_TILES_PER_SIDE);
@@ -1025,16 +1064,28 @@ export class WebGLFontMapRenderer {
     let shadowFlatCount = 0;
     let shadowWarpedCount = 0;
 
-    for (let r = minRow; r <= maxRow; r++) {
-      const rowOff = r * cols;
-      const cy = ((r + 0.5) * cellSize - state.camY) * zoom;
-      for (let c = minCol; c <= maxCol; c++) {
-        const idx = this.gridIndex[rowOff + c];
-        if (idx < 0) continue;
-
+    if (isMorphing) {
+      const emitShadows = morph > SHUFFLE_SHADOW_FADE_START;
+      const pushInstance = (idx: number) => {
         let isWarped = false;
         if (hasFisheye) {
-          const cx = ((c + 0.5) * cellSize - state.camX) * zoom;
+          const off = idx * INSTANCE_FLOATS;
+          const { posT } = evalShuffleInstanceState(
+            morph,
+            this.masterInstanceBuf[off + STAGGER_OFFSET],
+          );
+          const col =
+            this.masterInstanceBuf[off + EMBED_COL_OFFSET] +
+            (this.masterInstanceBuf[off] -
+              this.masterInstanceBuf[off + EMBED_COL_OFFSET]) *
+              posT;
+          const row =
+            this.masterInstanceBuf[off + EMBED_ROW_OFFSET] +
+            (this.masterInstanceBuf[off + 1] -
+              this.masterInstanceBuf[off + EMBED_ROW_OFFSET]) *
+              posT;
+          const cx = ((col + 0.5) * cellSize - state.camX) * zoom;
+          const cy = ((row + 0.5) * cellSize - state.camY) * zoom;
           if (active1) {
             const dx = cx - c1x;
             const dy = cy - c1y;
@@ -1051,16 +1102,71 @@ export class WebGLFontMapRenderer {
             if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
           }
         }
-
         if (isWarped) {
           this.warpedIdxScratch[warpedCount++] = idx;
-          if (this.exposedShadowFlags[idx] !== 0) {
+          if (emitShadows && this.exposedShadowFlags[idx] !== 0) {
             this.shadowWarpedIdxScratch[shadowWarpedCount++] = idx;
           }
         } else {
           this.flatIdxScratch[flatCount++] = idx;
-          if (this.exposedShadowFlags[idx] !== 0) {
+          if (emitShadows && this.exposedShadowFlags[idx] !== 0) {
             this.shadowFlatIdxScratch[shadowFlatCount++] = idx;
+          }
+        }
+      };
+
+      for (let i = 0; i < this.fontCount; i++) {
+        if (i === state.selectedIndex || i === state.hoveredIndex) continue;
+        pushInstance(i);
+      }
+      if (state.selectedIndex >= 0 && state.selectedIndex < this.fontCount) {
+        pushInstance(state.selectedIndex);
+      }
+      if (
+        state.hoveredIndex >= 0 &&
+        state.hoveredIndex < this.fontCount &&
+        state.hoveredIndex !== state.selectedIndex
+      ) {
+        pushInstance(state.hoveredIndex);
+      }
+    } else {
+      for (let r = minRow; r <= maxRow; r++) {
+        const rowOff = r * cols;
+        const cy = ((r + 0.5) * cellSize - state.camY) * zoom;
+        for (let c = minCol; c <= maxCol; c++) {
+          const idx = this.gridIndex[rowOff + c];
+          if (idx < 0) continue;
+
+          let isWarped = false;
+          if (hasFisheye) {
+            const cx = ((c + 0.5) * cellSize - state.camX) * zoom;
+            if (active1) {
+              const dx = cx - c1x;
+              const dy = cy - c1y;
+              if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+            }
+            if (!isWarped && active2) {
+              const dx = cx - c2x;
+              const dy = cy - c2y;
+              if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+            }
+            if (!isWarped && active3) {
+              const dx = cx - c3x;
+              const dy = cy - c3y;
+              if (dx * dx + dy * dy <= cutoffSq) isWarped = true;
+            }
+          }
+
+          if (isWarped) {
+            this.warpedIdxScratch[warpedCount++] = idx;
+            if (this.exposedShadowFlags[idx] !== 0) {
+              this.shadowWarpedIdxScratch[shadowWarpedCount++] = idx;
+            }
+          } else {
+            this.flatIdxScratch[flatCount++] = idx;
+            if (this.exposedShadowFlags[idx] !== 0) {
+              this.shadowFlatIdxScratch[shadowFlatCount++] = idx;
+            }
           }
         }
       }
@@ -1156,13 +1262,23 @@ export class WebGLFontMapRenderer {
     if (warpedCount > 0) {
       gl.uniform1f(this.uPassWarped, 1.0);
       this.bindInstanceOffset(offWarped);
-      gl.drawElementsInstanced(
-        gl.TRIANGLES,
-        this.fisheyeQuadIndexCount,
-        gl.UNSIGNED_SHORT,
-        fisheyeByteOffset,
-        warpedCount,
-      );
+      if (morph <= 0.001) {
+        gl.drawElementsInstanced(
+          gl.TRIANGLES,
+          this.flatQuadIndexCount,
+          gl.UNSIGNED_SHORT,
+          0,
+          warpedCount,
+        );
+      } else {
+        gl.drawElementsInstanced(
+          gl.TRIANGLES,
+          this.fisheyeQuadIndexCount,
+          gl.UNSIGNED_SHORT,
+          fisheyeByteOffset,
+          warpedCount,
+        );
+      }
     }
 
     gl.bindVertexArray(null);

@@ -122,9 +122,16 @@ export function createFontExplorerState(): FontExplorerState {
     const gridIndex = new Int32Array(gridCols * gridRows).fill(-1);
 
     for (let i = 0; i < entries.length; i++) {
-      const [datasetIdx, col, row] = entries[i];
+      const [datasetIdx, col, row, embedX, embedY] = entries[i];
       const base = data.fonts[datasetIdx];
-      fonts[i] = withFontWeight(base, weight, col, row);
+      fonts[i] = withFontWeight(
+        base,
+        weight,
+        col,
+        row,
+        embedX ?? base.embedX,
+        embedY ?? base.embedY,
+      );
       if (col >= 0 && col < gridCols && row >= 0 && row < gridRows) {
         gridIndex[row * gridCols + col] = i;
       }

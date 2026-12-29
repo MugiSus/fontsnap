@@ -62,6 +62,8 @@ export function App() {
       onPreviewTextChange={explorer.setPreviewText}
       activeMapWeight={explorer.activeMapWeight()}
       onActiveMapWeightChange={explorer.setActiveMapWeight}
+      shuffleSnapEnabled={layout.shuffleSnapEnabled()}
+      onShuffleSnapChange={layout.setShuffleSnapEnabled}
       fisheyeEnabled={layout.fisheyeEnabled()}
       onFisheyeChange={layout.setFisheyeEnabled}
       fullscreenSupported={layout.fullscreenSupported}
@@ -130,6 +132,7 @@ export function App() {
                   selectedSelection={explorer.selectedSelection()}
                   selectedClusterId={activeSelectedClusterId()}
                   focusRequest={explorer.focusRequest()}
+                  shuffleSnapEnabled={layout.shuffleSnapEnabled()}
                   fisheyeEnabled={layout.fisheyeEnabled()}
                   onSelectFont={explorer.selectFromMap}
                   onHoverFont={setHoveredFont}

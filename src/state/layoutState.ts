@@ -17,6 +17,8 @@ function getInitialDockSide(): DockSide {
 }
 
 export interface LayoutState {
+  shuffleSnapEnabled: Accessor<boolean>;
+  setShuffleSnapEnabled: Setter<boolean>;
   fisheyeEnabled: Accessor<boolean>;
   setFisheyeEnabled: Setter<boolean>;
   effectiveDock: Accessor<DockSide>;
@@ -32,6 +34,7 @@ export interface LayoutState {
 }
 
 export function createLayoutState(): LayoutState {
+  const [shuffleSnapEnabled, setShuffleSnapEnabled] = createSignal(true);
   const [fisheyeEnabled, setFisheyeEnabled] = createSignal(true);
   const [dockSide, setDockSideSignal] =
     createSignal<DockSide>(getInitialDockSide());
@@ -99,6 +102,8 @@ export function createLayoutState(): LayoutState {
   });
 
   return {
+    shuffleSnapEnabled,
+    setShuffleSnapEnabled,
     fisheyeEnabled,
     setFisheyeEnabled,
     effectiveDock,

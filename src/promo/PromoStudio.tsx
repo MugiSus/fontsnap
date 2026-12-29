@@ -553,8 +553,8 @@ export function PromoStudio() {
       if (map400 && map400.entries.length > 0) {
         gridCols = map400.gridCols;
         gridRows = map400.gridRows;
-        fonts = map400.entries.map(([fontIdx, gx, gy]) =>
-          withFontWeight(dataset.fonts[fontIdx], 400, gx, gy),
+        fonts = map400.entries.map(([fontIdx, gx, gy, ex, ey]) =>
+          withFontWeight(dataset.fonts[fontIdx], 400, gx, gy, ex, ey),
         );
       } else {
         gridCols = dataset.gridCols;

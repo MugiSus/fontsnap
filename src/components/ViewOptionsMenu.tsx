@@ -12,6 +12,7 @@ import {
   FisheyeIcon,
   FullscreenIcon,
   MoreVerticalIcon,
+  ShuffleSnapIcon,
   TopBarIcon,
 } from './ui/icons.tsx';
 import {
@@ -35,6 +36,8 @@ export interface ViewOptionsMenuProps {
   onPreviewTextChange: (text: string) => void;
   activeMapWeight: WeightStep;
   onActiveMapWeightChange: (weight: WeightStep) => void;
+  shuffleSnapEnabled: boolean;
+  onShuffleSnapChange: (enabled: boolean) => void;
   fisheyeEnabled: boolean;
   onFisheyeChange: (enabled: boolean) => void;
   fullscreenSupported: boolean;
@@ -150,7 +153,20 @@ export function ViewOptionsMenu(props: ViewOptionsMenuProps) {
             </div>
           </Show>
 
-          <div class='border-t border-[#e5e5e5] py-1.5'>
+          <div class='flex flex-col gap-0.5 border-t border-[#e5e5e5] py-1.5'>
+            <Switch
+              checked={props.shuffleSnapEnabled}
+              onChange={props.onShuffleSnapChange}
+              class='flex w-full items-center pr-1.5 hover:bg-[#efefef]'
+            >
+              <SwitchLabel class='flex flex-1 items-center gap-1.5 py-1.5 pr-2 pl-1.5'>
+                <ShuffleSnapIcon />
+                <span>ShuffleSnap</span>
+              </SwitchLabel>
+              <SwitchControl>
+                <SwitchThumb />
+              </SwitchControl>
+            </Switch>
             <Switch
               checked={props.fisheyeEnabled}
               onChange={props.onFisheyeChange}

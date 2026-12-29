@@ -219,7 +219,7 @@ export class UMAPReducer implements DimensionalityReducer {
         }
         const doStd = transformOptions?.standardize ?? standardize;
         const prepNew = doStd
-          ? standardizeFeatureColumns(newFeatures)
+          ? standardizeFeatureColumns(newFeatures, baseFeatures)
           : newFeatures.map((row) => row.slice());
         // umap-js v1.4.0 uses `this.nEpochs / 3` and checks `epochCompleted === nEpochs`
         // (strict float equality), which infinite-loops when `nEpochs` is not divisible by 3.

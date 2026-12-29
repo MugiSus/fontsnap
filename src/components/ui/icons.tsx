@@ -3,6 +3,7 @@ import IconDownload from '~icons/carbon/download';
 import IconMaximize from '~icons/carbon/maximize';
 import IconMinimize from '~icons/carbon/minimize';
 import IconOverflowMenuVertical from '~icons/carbon/overflow-menu-vertical';
+import IconShuffle from '~icons/carbon/shuffle';
 import IconUpToTop from '~icons/carbon/up-to-top';
 import IconWikis from '~icons/carbon/wikis';
 import type { DockSide } from '../../types/layout.ts';
@@ -84,4 +85,8 @@ export function FisheyeIcon(props: IconProps) {
       <path d='M11 3 Q6 16 11 29M21 3 Q26 16 21 29M3 11 Q16 6 29 11M3 21 Q16 26 29 21' />
     </svg>
   );
+}
+
+export function ShuffleSnapIcon(props: IconProps) {
+  return <IconShuffle class={iconClass(props.class)} aria-hidden='true' />;
 }

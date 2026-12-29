@@ -12,11 +12,11 @@ FontSnap の View Options メニュー・アイコン・表示挙動について
 
 1. **レイアウト設定**: `Dock side`（4 択 `ToggleGroup`: left / bottom / right / hidden）
    - `Toolbar` が OFF のときのみ、下に `Preview text` と `Weight` を展開
-2. **マップ描画設定**: `Fisheye`（`Switch`）
+2. **マップ描画設定**: `ShuffleSnap`（`Switch`）＋ `Fisheye`（`Switch`）
 3. **画面クローム / 表示モード**: `Toolbar`（`Switch`）＋ `Fullscreen`（アクションボタン）
 
-> **`Fisheye` と `Toolbar` は別の島に分ける**
-> どちらも Switch だが、「マップの描画・操作設定（`Fisheye`）」と「画面構成・表示モード（`Toolbar` / `Fullscreen`）」で役割が異なるため、区切り線で分離して `Toolbar` は `Fullscreen` のすぐ上に配置する。
+> **`ShuffleSnap` / `Fisheye` と `Toolbar` は別の島に分ける**
+> どちらも Switch だが、「マップの描画・操作設定（`ShuffleSnap` / `Fisheye`）」と「画面構成・表示モード（`Toolbar` / `Fullscreen`）」で役割が異なるため、区切り線で分離して `Toolbar` は `Fullscreen` のすぐ上に配置する。`ShuffleSnap` を OFF にするとセルがクラスタ色の小円へ縮小して UMAP 座標へ移動し、`Fisheye` は ON 時（グリッドセルの拡大）と OFF 時（選択中・キーボード／タッチフォーカス点の周辺だけを正円のまま放射状に押し広げ、マウスホバーには追従しない）の両方で有効にできる。
 
 ### 通過した検討と決定
 
@@ -69,6 +69,7 @@ FontSnap の View Options メニュー・アイコン・表示挙動について
 | ---------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | メニュー（`⋮`）                    | Carbon `overflow-menu-vertical`                    | 標準的でクッキリ                                                                                                                                                                                                     |
 | Dock side（左 / 下 / 右 / 非表示） | 自作（Carbon 32×32・2px 準拠、**角丸ゼロ**）       | Carbon 標準 `open-panel-filled-*` は外枠 4 隅に `r=2` の角丸が入っており四角いボタン内で丸く見えたため、外枠角丸を除去した角 0 バージョンを採用                                                                      |
+| ShuffleSnap                        | Carbon `shuffle`                                   | ShuffleSnap の名前・概念と直接一致し、16px でも明快に判別できる標準アイコンを採用                                                                                                                                    |
 | Fisheye                            | 自作（**3×3 魚眼グリッド**、32×32・2px・角丸ゼロ） | `center-circle`（クロスヘア）は従来の二重丸より遠く、`aperture`（絞り）や `recording`（二重丸）とも比較した結果、FontSnap のグリッド膨張そのものを表す 3×3 魚眼グリッドが一番しっくり来た                            |
 | Toolbar                            | Carbon `up-to-top`（固定）                         | `bottom-panel-close-filled`（反転）は 16px で情報過多だった。上バー線＋シェブロンの `up-to-top` がシンプルでかっこよく、横バー単体の自作案と比較してもこちらを維持。シンプルさのため ON/OFF でアイコンを変化させない |
 | Fullscreen / Exit                  | Carbon `maximize` / `minimize`                     | 直角・鋭角でデザインの雰囲気と一致                                                                                                                                                                                   |

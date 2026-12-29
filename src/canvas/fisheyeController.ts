@@ -29,6 +29,13 @@ interface LensStepParams {
   easePosition: boolean;
 }
 
+export interface FisheyeAnchor {
+  worldX: number;
+  worldY: number;
+  key: string;
+  easePosition?: boolean;
+}
+
 export interface DualFisheyeStepInput {
   nowMs: number;
   enabled: boolean;
@@ -36,6 +43,8 @@ export interface DualFisheyeStepInput {
   mapKey?: string;
   selectedFont: FontVariant | undefined;
   hoveredFont: FontVariant | undefined;
+  selectedAnchor?: FisheyeAnchor;
+  hoveredAnchor?: FisheyeAnchor | null;
   cellSize: number;
   camX: number;
   camY: number;
@@ -215,6 +224,8 @@ export class DualFisheyeController {
       mapKey,
       selectedFont,
       hoveredFont,
+      selectedAnchor,
+      hoveredAnchor,
       cellSize,
       camX,
       camY,
@@ -249,12 +260,16 @@ export class DualFisheyeController {
     const viewCenterWorldX = camX + (widthCss * 0.5) / safeZoom;
     const viewCenterWorldY = camY + (heightCss * 0.5) / safeZoom;
 
-    const selectedWorldX = selectedFont
-      ? (selectedFont.gridX + 0.5) * cellSize
-      : viewCenterWorldX;
-    const selectedWorldY = selectedFont
-      ? (selectedFont.gridY + 0.5) * cellSize
-      : viewCenterWorldY;
+    const selectedWorldX = selectedAnchor
+      ? selectedAnchor.worldX
+      : selectedFont
+        ? (selectedFont.gridX + 0.5) * cellSize
+        : viewCenterWorldX;
+    const selectedWorldY = selectedAnchor
+      ? selectedAnchor.worldY
+      : selectedFont
+        ? (selectedFont.gridY + 0.5) * cellSize
+        : viewCenterWorldY;
 
     const selectedVisible =
       selectedFont !== undefined &&
@@ -271,14 +286,23 @@ export class DualFisheyeController {
 
     const nextLens1Key =
       enabled && selectedFont && selectedVisible
-        ? `cell:${selectedFont.id}:${selectedFont.gridX},${selectedFont.gridY}`
+        ? selectedAnchor
+          ? selectedAnchor.key
+          : `cell:${selectedFont.id}:${selectedFont.gridX},${selectedFont.gridY}`
         : 'none';
-    const nextLens2Key =
-      enabled && hoveredFont
-        ? `cell:${hoveredFont.id}:${hoveredFont.gridX},${hoveredFont.gridY}`
-        : enabled && navigating
+    const nextLens2Key = enabled
+      ? hoveredAnchor === null
+        ? navigating
           ? 'nav'
-          : 'none';
+          : 'none'
+        : hoveredAnchor
+          ? hoveredAnchor.key
+          : hoveredFont
+            ? `cell:${hoveredFont.id}:${hoveredFont.gridX},${hoveredFont.gridY}`
+            : navigating
+              ? 'nav'
+              : 'none'
+      : 'none';
 
     if (mapLayoutChanged) {
       // Whole grid rearranged (e.g. weight switch): drop stale lenses and ease in fresh
@@ -390,17 +414,21 @@ export class DualFisheyeController {
       targetStrength: nextLens2Key !== 'none' ? adaptiveStrength : 0,
       targetWorldX:
         nextLens2Key !== 'none'
-          ? hoveredFont
-            ? (hoveredFont.gridX + 0.5) * cellSize
-            : viewCenterWorldX
+          ? hoveredAnchor
+            ? hoveredAnchor.worldX
+            : hoveredAnchor !== null && hoveredFont
+              ? (hoveredFont.gridX + 0.5) * cellSize
+              : viewCenterWorldX
           : this.lens2.hasWorldAnchor
             ? this.lens2.worldX
             : viewCenterWorldX,
       targetWorldY:
         nextLens2Key !== 'none'
-          ? hoveredFont
-            ? (hoveredFont.gridY + 0.5) * cellSize
-            : viewCenterWorldY
+          ? hoveredAnchor
+            ? hoveredAnchor.worldY
+            : hoveredAnchor !== null && hoveredFont
+              ? (hoveredFont.gridY + 0.5) * cellSize
+              : viewCenterWorldY
           : this.lens2.hasWorldAnchor
             ? this.lens2.worldY
             : viewCenterWorldY,
@@ -408,7 +436,7 @@ export class DualFisheyeController {
       strengthRate: 1 - Math.exp(-18 * dtSec),
       zoom,
       reducedMotion,
-      easePosition: true,
+      easePosition: hoveredAnchor?.easePosition ?? true,
     });
 
     const animating3 = stepStrengthOnly(

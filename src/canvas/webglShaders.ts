@@ -3,6 +3,20 @@ import {
   MAP_FISHEYE_K_SCALE,
   MAP_FISHEYE_MAX_K,
 } from './fisheyeMath.ts';
+import {
+  SHUFFLE_DOT_BASE_PX,
+  SHUFFLE_DOT_MAX_CELL_RATIO,
+  SHUFFLE_DOT_MAX_PX,
+  SHUFFLE_DOT_MIN_PX,
+  SHUFFLE_DOT_SQRT_COEFF,
+  SHUFFLE_HOVERED_DOT_SCALE,
+  SHUFFLE_POS_END,
+  SHUFFLE_SELECTED_DOT_SCALE,
+  SHUFFLE_SELECTED_FOCUS_DOT_SCALE,
+  SHUFFLE_SHADOW_FADE_START,
+  SHUFFLE_SHAPE_START,
+  SHUFFLE_STAGGER_SPAN,
+} from './shuffleMorph.ts';
 
 const GLSL_FISHEYE_K_SCALE = MAP_FISHEYE_K_SCALE.toFixed(4);
 const GLSL_FISHEYE_MAX_K = MAP_FISHEYE_MAX_K.toFixed(4);
@@ -10,6 +24,19 @@ const GLSL_FISHEYE_CUTOFF_R = MAP_FISHEYE_CUTOFF_R.toFixed(4);
 const GLSL_FISHEYE_CUTOFF_R_SQ = (
   MAP_FISHEYE_CUTOFF_R * MAP_FISHEYE_CUTOFF_R
 ).toFixed(4);
+const GLSL_SHUFFLE_STAGGER = SHUFFLE_STAGGER_SPAN.toFixed(4);
+const GLSL_SHUFFLE_POS_END = SHUFFLE_POS_END.toFixed(4);
+const GLSL_SHUFFLE_SHAPE_START = SHUFFLE_SHAPE_START.toFixed(4);
+const GLSL_SHUFFLE_SHADOW_FADE_START = SHUFFLE_SHADOW_FADE_START.toFixed(4);
+const GLSL_SELECTED_DOT_SCALE = SHUFFLE_SELECTED_DOT_SCALE.toFixed(4);
+const GLSL_SELECTED_FOCUS_DOT_SCALE =
+  SHUFFLE_SELECTED_FOCUS_DOT_SCALE.toFixed(4);
+const GLSL_HOVERED_DOT_SCALE = SHUFFLE_HOVERED_DOT_SCALE.toFixed(4);
+const GLSL_DOT_MAX_CELL_RATIO = SHUFFLE_DOT_MAX_CELL_RATIO.toFixed(4);
+const GLSL_DOT_BASE_PX = SHUFFLE_DOT_BASE_PX.toFixed(4);
+const GLSL_DOT_SQRT_COEFF = SHUFFLE_DOT_SQRT_COEFF.toFixed(4);
+const GLSL_DOT_MIN_PX = SHUFFLE_DOT_MIN_PX.toFixed(4);
+const GLSL_DOT_MAX_PX = SHUFFLE_DOT_MAX_PX.toFixed(4);
 
 export const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -25,12 +52,18 @@ layout(location = 2) in vec3 aFontMeta;
 layout(location = 3) in vec3 aClusterColor;
 // Per-instance dynamic: (hiResSlot, isFallback)
 layout(location = 4) in vec2 aDynamicMeta;
+// Per-instance static: (embedCol, embedRow, stagger)
+layout(location = 5) in vec3 aEmbedMeta;
 
 uniform vec2 uResolution;
 uniform float uDpr;
 uniform vec2 uCam;
 uniform float uZoom;
 uniform float uCellSize;
+uniform float uSelectedIndex;
+uniform float uHoveredIndex;
+uniform float uKeyboardFocus;
+uniform float uShuffleMorph;
 uniform float uShadowPass;
 uniform float uPassWarped;
 uniform float uFisheyeStrength;
@@ -52,12 +85,48 @@ out float vHiResSlot;
 out float vIsFallback;
 out vec2 vCellSpan;
 out float vGlyphPx;
+out float vShapeT;
+
+float easeInOutCubic(float t) {
+  float x = clamp(t, 0.0, 1.0);
+  if (x < 0.5) return 4.0 * x * x * x;
+  float u = 2.0 - 2.0 * x;
+  return 1.0 - 0.5 * u * u * u;
+}
 
 float evalFisheyeWeight(float r, float k, float falloff) {
   if (k <= 0.0005 || r >= ${GLSL_FISHEYE_CUTOFF_R}) return 0.0;
   float r2 = r * r;
   float t = 1.0 - r2 / ${GLSL_FISHEYE_CUTOFF_R_SQ};
   return (k / pow(1.0 + r2, falloff)) * t * t;
+}
+
+vec2 applyTriFisheyeWithMaxW(
+  vec2 pos,
+  float radiusPx,
+  float k1,
+  vec2 c1,
+  float k2,
+  vec2 c2,
+  float k3,
+  vec2 c3,
+  float falloff,
+  out float outMaxW
+) {
+  outMaxW = 0.0;
+  float kCap = max(max(k1, k2), k3);
+  if (kCap <= 0.0005 || radiusPx <= 1.0) return pos;
+  vec2 d1 = pos - c1;
+  vec2 d2 = pos - c2;
+  vec2 d3 = pos - c3;
+  float w1 = k1 > 0.0005 ? evalFisheyeWeight(length(d1) / radiusPx, k1, falloff) : 0.0;
+  float w2 = k2 > 0.0005 ? evalFisheyeWeight(length(d2) / radiusPx, k2, falloff) : 0.0;
+  float w3 = k3 > 0.0005 ? evalFisheyeWeight(length(d3) / radiusPx, k3, falloff) : 0.0;
+  float wSum = w1 + w2 + w3;
+  if (wSum <= 0.00001) return pos;
+  outMaxW = max(max(w1, w2), w3);
+  float scale = outMaxW / wSum;
+  return pos + scale * (d1 * w1 + d2 * w2 + d3 * w3);
 }
 
 vec2 applyTriFisheye(
@@ -71,18 +140,8 @@ vec2 applyTriFisheye(
   vec2 c3,
   float falloff
 ) {
-  float kCap = max(max(k1, k2), k3);
-  if (kCap <= 0.0005 || radiusPx <= 1.0) return pos;
-  vec2 d1 = pos - c1;
-  vec2 d2 = pos - c2;
-  vec2 d3 = pos - c3;
-  float w1 = k1 > 0.0005 ? evalFisheyeWeight(length(d1) / radiusPx, k1, falloff) : 0.0;
-  float w2 = k2 > 0.0005 ? evalFisheyeWeight(length(d2) / radiusPx, k2, falloff) : 0.0;
-  float w3 = k3 > 0.0005 ? evalFisheyeWeight(length(d3) / radiusPx, k3, falloff) : 0.0;
-  float wSum = w1 + w2 + w3;
-  if (wSum <= 0.00001) return pos;
-  float scale = max(max(w1, w2), w3) / wSum;
-  return pos + scale * (d1 * w1 + d2 * w2 + d3 * w3);
+  float unusedMaxW;
+  return applyTriFisheyeWithMaxW(pos, radiusPx, k1, c1, k2, c2, k3, c3, falloff, unusedMaxW);
 }
 
 void computeWarpedGlyphFrame(
@@ -133,14 +192,128 @@ void main() {
   bool hasFisheye = k1 > 0.001 || k2 > 0.001 || k3 > 0.001;
   bool isWarped = uPassWarped > 0.5 && hasFisheye;
 
-  bool isFrontTopRight = isShadow && aQuadPos.x > 1.5;
-  bool isFrontBottomLeft = isShadow && aQuadPos.y > 1.5;
-
   vec2 screenPos;
   vec2 glyphUv;
   vec2 cellSpan;
   float glyphBoxPx;
-  if (isWarped) {
+  float shapeT = 1.0;
+
+  bool isMorphing = uShuffleMorph < 0.999;
+  bool isFrontTopRight = isShadow && aQuadPos.x > 1.5;
+  bool isFrontBottomLeft = isShadow && aQuadPos.y > 1.5;
+
+  if (isMorphing) {
+    float localT = clamp(
+      uShuffleMorph * (1.0 + ${GLSL_SHUFFLE_STAGGER}) - aEmbedMeta.z * ${GLSL_SHUFFLE_STAGGER},
+      0.0,
+      1.0
+    );
+    float posT = easeInOutCubic(localT / ${GLSL_SHUFFLE_POS_END});
+    shapeT = easeInOutCubic((localT - ${GLSL_SHUFFLE_SHAPE_START}) / (1.0 - ${GLSL_SHUFFLE_SHAPE_START}));
+
+    vec2 interpGridPos = mix(aEmbedMeta.xy, aGridPos, posT);
+    vec2 baseCenter = ((interpGridPos + vec2(0.5)) * uCellSize - uCam) * uZoom;
+
+    bool isSelectedV = abs(aFontMeta.x - uSelectedIndex) < 0.5;
+    bool isHoveredRawV = abs(aFontMeta.x - uHoveredIndex) < 0.5;
+    bool isHoveredV = !isSelectedV && isHoveredRawV;
+    bool isSelectedKeyFocusedV = isSelectedV && isHoveredRawV && uKeyboardFocus > 0.5;
+    float dotScale = isSelectedKeyFocusedV
+      ? ${GLSL_SELECTED_FOCUS_DOT_SCALE}
+      : (isSelectedV ? ${GLSL_SELECTED_DOT_SCALE} : (isHoveredV ? ${GLSL_HOVERED_DOT_SCALE} : 1.0));
+    float baseDotPx = min(cellPx * ${GLSL_DOT_MAX_CELL_RATIO}, clamp(${GLSL_DOT_BASE_PX} + sqrt(max(cellPx, 1.0)) * ${GLSL_DOT_SQRT_COEFF}, ${GLSL_DOT_MIN_PX}, ${GLSL_DOT_MAX_PX}));
+    float dotQuadPx = (baseDotPx * dotScale) / 0.92;
+    float sizePx = mix(dotQuadPx, cellPx, shapeT);
+
+    vec2 localCorner = isFrontTopRight
+      ? vec2(1.0, 0.0)
+      : (isFrontBottomLeft ? vec2(0.0, 1.0) : aQuadPos);
+    vec2 cornerShadow = (isFrontTopRight || isFrontBottomLeft) ? vec2(0.0) : vec2(shadowOffset);
+    vec2 flatPos = baseCenter + (localCorner - vec2(0.5)) * sizePx + cornerShadow;
+
+    if (isWarped) {
+      float radiusPx = max(uFisheyeRadiusPx, 1.0);
+      if (isShadow) {
+        screenPos = applyTriFisheye(
+          flatPos,
+          radiusPx,
+          k1,
+          uFisheyeCenter,
+          k2,
+          uFisheye2Center,
+          k3,
+          uFisheye3Center,
+          uFisheyeFalloff
+        );
+        cellSpan = vec2(sizePx);
+        glyphBoxPx = sizePx;
+        glyphUv = vec2(0.0);
+      } else {
+        float maxW;
+        vec2 warpedCenter = applyTriFisheyeWithMaxW(
+          baseCenter,
+          radiusPx,
+          k1,
+          uFisheyeCenter,
+          k2,
+          uFisheye2Center,
+          k3,
+          uFisheye3Center,
+          uFisheyeFalloff,
+          maxW
+        );
+        float localMag = clamp(1.0 + maxW, 1.0, 3.5);
+        float rigidSizePx = sizePx * (1.0 + 0.15 * (localMag - 1.0));
+        vec2 warpedRigidPos = warpedCenter + (localCorner - vec2(0.5)) * rigidSizePx;
+        if (shapeT <= 0.001) {
+          screenPos = warpedRigidPos;
+          cellSpan = vec2(rigidSizePx);
+          glyphBoxPx = max(rigidSizePx, 4.0);
+          glyphUv = aQuadPos;
+        } else {
+          vec2 warpedSpan;
+          vec2 glyphCenter;
+          float warpedGlyphBoxPx;
+          computeWarpedGlyphFrame(
+            baseCenter,
+            sizePx,
+            radiusPx,
+            k1,
+            uFisheyeCenter,
+            k2,
+            uFisheye2Center,
+            k3,
+            uFisheye3Center,
+            uFisheyeFalloff,
+            glyphCenter,
+            warpedSpan,
+            warpedGlyphBoxPx
+          );
+          vec2 warpedVertexPos = applyTriFisheye(
+            flatPos,
+            radiusPx,
+            k1,
+            uFisheyeCenter,
+            k2,
+            uFisheye2Center,
+            k3,
+            uFisheye3Center,
+            uFisheyeFalloff
+          );
+          screenPos = mix(warpedRigidPos, warpedVertexPos, shapeT);
+          cellSpan = mix(vec2(rigidSizePx), warpedSpan, shapeT);
+          vec2 blendedCenter = mix(warpedCenter, glyphCenter, shapeT);
+          glyphBoxPx = max(max(sizePx, 4.0), mix(rigidSizePx, warpedGlyphBoxPx, shapeT));
+          glyphUv = (screenPos - blendedCenter) / glyphBoxPx + vec2(0.5);
+        }
+      }
+    } else {
+      screenPos = flatPos;
+      cellSpan = vec2(sizePx);
+      glyphBoxPx = max(sizePx, 4.0);
+      glyphUv = aQuadPos;
+    }
+  } else if (isWarped) {
     float radiusPx = max(uFisheyeRadiusPx, 1.0);
     // Compute grid+quad before scaling so adjacent cells share bit-exact seam vertices.
     vec2 flatPos = isFrontTopRight
@@ -230,6 +403,7 @@ void main() {
   vIsFallback = aDynamicMeta.y;
   vCellSpan = cellSpan;
   vGlyphPx = glyphBoxPx;
+  vShapeT = shapeT;
 }
 `;
 
@@ -245,6 +419,7 @@ uniform float uSelectedIndex;
 uniform float uSelectedClusterId;
 uniform float uHoveredIndex;
 uniform float uKeyboardFocus;
+uniform float uShuffleMorph;
 uniform float uShadowPass;
 uniform float uPassWarped;
 uniform float uBaseTilesPerSide;
@@ -267,6 +442,7 @@ in float vHiResSlot;
 in float vIsFallback;
 in vec2 vCellSpan;
 in float vGlyphPx;
+in float vShapeT;
 
 out vec4 outColor;
 
@@ -415,8 +591,31 @@ float sampleFromAtlas(
 
 void main() {
   if (uShadowPass > 0.5) {
-    outColor = vec4(vec3(0.6902), 1.0);
+    float shadowAlpha = uShuffleMorph >= 0.999
+      ? 1.0
+      : smoothstep(${GLSL_SHUFFLE_SHADOW_FADE_START}, 0.99, uShuffleMorph);
+    if (shadowAlpha < 0.004) {
+      discard;
+    }
+    outColor = vec4(vec3(0.6902), shadowAlpha);
     return;
+  }
+
+  float shapeMask = 1.0;
+  float sdf = -1.0;
+  float sdfGrad = 1.0;
+  float distInPhys = 0.0;
+  if (vShapeT < 0.999) {
+    float halfExtent = mix(0.46, 0.50, vShapeT);
+    float cornerRadius = mix(0.46, 0.0, pow(max(vShapeT, 0.0), 0.8));
+    vec2 q = abs(vUv - vec2(0.5)) - vec2(halfExtent) + vec2(cornerRadius);
+    sdf = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - cornerRadius;
+    sdfGrad = max(length(vec2(dFdx(sdf), dFdy(sdf))), 1e-5);
+    distInPhys = -sdf / sdfGrad;
+    shapeMask = clamp(0.5 - sdf / sdfGrad, 0.0, 1.0);
+    if (shapeMask < 0.004) {
+      discard;
+    }
   }
 
   bool isSelected = abs(vFontIndex - uSelectedIndex) < 0.5;
@@ -471,7 +670,11 @@ void main() {
   float distBottomPx = abs(1.0 - vUv.y) * pxPerV;
 
   float borderMask = 0.0;
-  if (hasFisheye) {
+  if (vShapeT < 0.999 && !hasFisheye) {
+    borderMask =
+      clamp((phys1 + 0.5) - distInPhys, 0.0, 1.0) *
+      smoothstep(0.45, 0.96, vShapeT);
+  } else if (hasFisheye) {
     // Symmetric centered border on interior seams (both neighbors draw half-width so
     // borders are 100% continuous across polygon seams with 256-level AA on BOTH sides
     // and constant integrated ink at every angle and subpixel phase).
@@ -490,6 +693,9 @@ void main() {
     float covH = clamp(covL + covR, 0.0, 1.0);
     float covV = clamp(covT + covB, 0.0, 1.0);
     borderMask = 1.0 - (1.0 - covH) * (1.0 - covV);
+    if (vShapeT < 0.999) {
+      borderMask *= smoothstep(0.45, 0.96, vShapeT);
+    }
   } else {
     // Pixel-snapped flat mode: exact razor-sharp integer physical pixel borders
     vec2 cellPhys = vCellSpan * dprSafe;
@@ -506,7 +712,8 @@ void main() {
   // Stays a modest 25% across normal zoom (44px..128px, capped at 32px), and only rises to 50% on deep zoom-out (< 44px).
   float minSpan = min(vCellSpan.x, vCellSpan.y);
   float swatchRatio = mix(0.50, 0.25, smoothstep(12.0, 44.0, minSpan));
-  float swatchSize = (minSpan >= 4.0)
+  float swatchFade = vShapeT >= 0.999 ? 1.0 : smoothstep(0.40, 0.92, vShapeT);
+  float swatchSize = (minSpan >= 4.0 && swatchFade > 0.004)
     ? clamp(minSpan * swatchRatio, 2.0, 32.0)
     : 0.0;
   vec3 cellBg = bg;
@@ -530,7 +737,7 @@ void main() {
     // Top & left extend smoothly under the border so zero bg halo ever leaks between border & swatch.
     float covSwatchR = clamp((swatchU1 - vUv.x) * pxPerU + 0.5, 0.0, 1.0);
     float covSwatchB = clamp((swatchV1 - vUv.y) * pxPerV + 0.5, 0.0, 1.0);
-    float swatchMask = covSwatchR * covSwatchB;
+    float swatchMask = covSwatchR * covSwatchB * swatchFade;
 
     if (swatchMask > 0.004) {
       vec3 swatchColor = mix(bg, vClusterColor, swatchOpacity);
@@ -549,9 +756,11 @@ void main() {
   }
 
   float physCellPx = vGlyphPx * dprSafe;
+  float glyphFade = vShapeT >= 0.999 ? 1.0 : smoothstep(0.32, 0.88, vShapeT);
   float alpha = 0.0;
 
   if (
+    glyphFade > 0.004 &&
     vGlyphUv.x >= 0.0 &&
     vGlyphUv.x <= 1.0 &&
     vGlyphUv.y >= 0.0 &&
@@ -580,7 +789,7 @@ void main() {
     }
   }
 
-  vec3 finalColor = mix(cellBg, fg, alpha * glyphOpacity);
+  vec3 finalColor = mix(cellBg, fg, alpha * glyphOpacity * glyphFade);
 
   // Blend anti-aliased grid border on top of all cells (including selected cell so
   // both sides of every curved seam match borderColor with zero polygon-edge aliasing).
@@ -588,16 +797,45 @@ void main() {
     finalColor = mixGamma(finalColor, borderColor, borderMask);
   }
 
+  if (vShapeT < 0.999) {
+    float circleBlend = 1.0 - smoothstep(0.15, 0.75, vShapeT);
+    vec3 circleColor = vClusterColor;
+    bool isSelectedKeyFocused =
+      isSelected && abs(vFontIndex - uHoveredIndex) < 0.5 && uKeyboardFocus > 0.5;
+    if (isSelectedKeyFocused) {
+      float outerRingPhys = clamp(vCellSpan.x * 0.13, 1.0, 1.6) * dprSafe;
+      float gapEndPhys = outerRingPhys + clamp(vCellSpan.x * 0.12, 0.9, 1.4) * dprSafe;
+      float tWhite = clamp((distInPhys - outerRingPhys) + 0.5, 0.0, 1.0);
+      float tCore = clamp((distInPhys - gapEndPhys) + 0.5, 0.0, 1.0);
+      circleColor = mixGamma(mixGamma(vec3(0.0), vec3(1.0), tWhite), vec3(0.0), tCore);
+    } else if (isSelected) {
+      float haloPhys = clamp(vCellSpan.x * 0.14, 0.85, 1.75) * dprSafe;
+      float ringT = clamp((distInPhys - haloPhys) + 0.5, 0.0, 1.0);
+      circleColor = mixGamma(vec3(1.0), vec3(0.0), ringT);
+    } else if (isHovered) {
+      float ringPhys = clamp(vCellSpan.x * 0.18, 1.1, 2.0) * dprSafe;
+      float ringT = clamp((distInPhys - ringPhys) + 0.5, 0.0, 1.0);
+      circleColor = mixGamma(vec3(0.0), vClusterColor, ringT);
+    }
+    finalColor = mixGamma(finalColor, circleColor, circleBlend);
+  }
+
   // Crisp anti-aliased 2px keyboard focus ring on top of cell borders (WCAG 2.4.7)
-  if (isHovered && uKeyboardFocus > 0.5) {
+  if (isHovered && uKeyboardFocus > 0.5 && vShapeT > 0.5) {
+    float focusFade = smoothstep(0.5, 0.95, vShapeT);
     float ringPhys = max(2.0, floor(2.0 * dprSafe + 0.5));
     float minEdgeDist = min(min(distLeftPx, distRightPx), min(distTopPx, distBottomPx));
-    float focusMask = clamp((ringPhys + 0.5) - minEdgeDist, 0.0, 1.0);
+    float focusMask = clamp((ringPhys + 0.5) - minEdgeDist, 0.0, 1.0) * focusFade;
     if (focusMask > 0.004) {
       finalColor = mixGamma(finalColor, vec3(0.0), focusMask);
     }
   }
 
-  outColor = vec4(finalColor, 1.0);
+  float outAlpha = 1.0;
+  if (vShapeT < 0.999) {
+    float dotAlpha = (isSelected || isHovered) ? 1.0 : (isDimmed ? 0.14 : 0.88);
+    outAlpha = shapeMask * mix(dotAlpha, 1.0, smoothstep(0.20, 0.80, vShapeT));
+  }
+  outColor = vec4(finalColor, outAlpha);
 }
 `;

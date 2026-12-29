@@ -24,21 +24,10 @@ export const CANONICAL_STYLE_COMPASS: Readonly<Record<string, Point2D>> = {
   serif: { x: 0.72, y: 0.85 },
 };
 
-/**
- * Column-wise z-score standardization (zero mean, unit population std).
- * Returns a new matrix without mutating the input.
- */
-export function standardizeFeatureColumns(
-  features: readonly number[][],
-): number[][] {
+export function columnMoments(features: readonly number[][]) {
   const n = features.length;
-  if (n === 0) return [];
-  const d = features[0].length;
-  const out: number[][] = Array.from({ length: n }, () =>
-    Array.from<number>({ length: d }).fill(0),
-  );
-
-  for (let col = 0; col < d; col++) {
+  if (n === 0) throw new Error('Missing standardization reference');
+  return features[0].map((_, col) => {
     let sum = 0;
     for (let i = 0; i < n; i++) sum += features[i][col];
     const mean = sum / n;
@@ -48,15 +37,23 @@ export function standardizeFeatureColumns(
       const diff = features[i][col] - mean;
       varSum += diff * diff;
     }
-    const std = Math.sqrt(varSum / n);
-    if (std > 1e-12) {
-      for (let i = 0; i < n; i++) {
-        out[i][col] = (features[i][col] - mean) / std;
-      }
-    }
-  }
+    return { mean, std: Math.sqrt(varSum / n) };
+  });
+}
 
-  return out;
+/** Use the fitted population moments when projecting another set of faces. */
+export function standardizeFeatureColumns(
+  features: readonly number[][],
+  reference: readonly number[][] = features,
+): number[][] {
+  if (!features.length) return [];
+  const moments = columnMoments(reference);
+  return features.map((row) =>
+    row.map((x, j) => {
+      const { mean, std } = moments[j];
+      return std > 1e-12 ? (x - mean) / std : 0;
+    }),
+  );
 }
 
 /**

@@ -33,17 +33,26 @@ import { Resvg } from '@resvg/resvg-js';
 import * as ort from 'onnxruntime-node';
 import opentype from 'opentype.js';
 import {
-  HOGGlyphFeatureExtractor,
-  ShuffleSnapLayout,
-  UMAPReducer,
-  computeStyleHintedInit,
   labelFontClipClusters,
   normalizePoints,
-  normalizePointsUnitSquare,
-  orientToStyleCompass,
   runAHC,
 } from '../src/pipeline/index.ts';
-import type { GlyphFeatureInput, Point2D } from '../src/pipeline/index.ts';
+import {
+  DEFAULT_ANCHOR,
+  DEFAULT_SEED,
+  FONTCLIP_ATTRIBUTES,
+  SNAP_NAME,
+  fitBase,
+  layoutWeight,
+  prepareSlices,
+} from './font-layout.ts';
+import type {
+  CandidateFont,
+  CatalogCacheFile,
+  FeatureCacheEntry,
+  FeatureCacheFile,
+  PrecomputeMode,
+} from './font-layout.ts';
 import { formatWeightStyle, WEIGHT_STEPS } from '../src/types/font.ts';
 import type {
   FontDataset,
@@ -90,62 +99,6 @@ const PANGRAM_UNIQUE_CHARS = Array.from(
 const MODEL_INPUT_SIZE = 224;
 const MODEL_BATCH_SIZE = 8;
 
-// The 35 FontCLIP-trained O'Donovan attributes (excluding untrained capitals & monospace)
-const FONTCLIP_ATTRIBUTES = [
-  'angular',
-  'artistic',
-  'attention-grabbing',
-  'attractive',
-  'bad',
-  'boring',
-  'calm',
-  'charming',
-  'clumsy',
-  'complex',
-  'cursive',
-  'delicate',
-  'disorderly',
-  'display',
-  'dramatic',
-  'formal',
-  'fresh',
-  'friendly',
-  'gentle',
-  'graceful',
-  'happy',
-  'italic',
-  'legible',
-  'modern',
-  'playful',
-  'pretentious',
-  'serif',
-  'sharp',
-  'sloppy',
-  'soft',
-  'strong',
-  'technical',
-  'thin',
-  'warm',
-  'wide',
-] as const;
-
-export type PrecomputeMode =
-  | 'style-hinted'
-  | 'procrustes'
-  | 'transform'
-  | 'baseline';
-
-export interface CandidateFont {
-  id: string;
-  family: string;
-  weight: number;
-  availableWeights: number[];
-  subsets: string[];
-  style: FontStyle;
-  weightLabel: string;
-  category: string;
-}
-
 interface GoogleFontMetaFamily {
   family: string;
   category?: string;
@@ -166,29 +119,6 @@ interface AttributeDirectionsFile {
   attributes: Record<string, { direction: number[] }>;
 }
 
-interface FeatureCacheEntry {
-  ttfSha1: string;
-  attrs35: number[];
-}
-
-interface FeatureCacheFile {
-  version: 1;
-  algorithm: string;
-  directionsSha1: string;
-  entries: Record<string, FeatureCacheEntry>;
-}
-
-interface CatalogCacheFile {
-  version: 1;
-  generatedAt: string;
-  algorithm: string;
-  candidates: CandidateFont[];
-  validFamilyIds: string[];
-  faceCountResolved: number;
-  faceCountExtracted: number;
-  faceCountFallback: number;
-}
-
 interface FaceRequest {
   key: string;
   family: string;
@@ -206,7 +136,7 @@ interface CliArgs {
 function parseCliArgs(argv: readonly string[]): CliArgs {
   let cacheOnly = false;
   let mode: PrecomputeMode = 'style-hinted';
-  let anchorStrength = 0.25;
+  let anchorStrength = DEFAULT_ANCHOR;
   let standardizeBase: boolean | null = null;
 
   for (const arg of argv) {
@@ -825,145 +755,106 @@ async function main() {
       .catch(() => false);
 
     if (!hasFontCLIP || !hasDirections) {
-      console.log(
-        '3-4/7 FontCLIP ONNX or attribute_directions.json not found; falling back to HOGGlyphFeatureExtractor...',
+      throw new Error(
+        `FontCLIP model files not found in ${modelDir} (expected model.onnx and attribute_directions.json). Set FONTCLIP_MODEL_DIR or run with --cache-only to reuse cached features.`,
       );
-      const tRender = performance.now();
-      const rendered = await runPool(resolvable, 24, async (req) => {
-        const url = urlMap.get(req.key);
-        if (!url) return null;
-        try {
-          const { buf, sha1 } = await downloadTtfCached(url);
-          const img = renderPangramImage(buf);
-          if (!img) return null;
-          return { key: req.key, sha1, img };
-        } catch {
-          return null;
+    }
+
+    const dirRaw = await fs.readFile(directionsPath);
+    const directionsSha1 = crypto
+      .createHash('sha1')
+      .update(dirRaw)
+      .digest('hex');
+    const dirJson = JSON.parse(
+      dirRaw.toString('utf-8'),
+    ) as AttributeDirectionsFile;
+    featureAlgorithmName = 'fontclip-vit-b32-pangram-35attr';
+
+    const prevCache =
+      await readJsonIfExists<FeatureCacheFile>(FEATURE_CACHE_PATH);
+    featureEntries =
+      prevCache &&
+      prevCache.version === 1 &&
+      prevCache.algorithm === featureAlgorithmName &&
+      prevCache.directionsSha1 === directionsSha1
+        ? { ...prevCache.entries }
+        : {};
+
+    console.log(
+      `3/7 Downloading TTFs & rendering FontCLIP 4-line pangrams (cache entries: ${Object.keys(featureEntries).length})...`,
+    );
+    const tRender = performance.now();
+    let cacheHits = 0;
+    let renderFailures = 0;
+    const toInfer: { key: string; sha1: string; img: Float32Array }[] = [];
+
+    const results = await runPool(resolvable, 24, async (req) => {
+      const url = urlMap.get(req.key);
+      if (!url) return null;
+      try {
+        const { buf, sha1 } = await downloadTtfCached(url);
+        const existing = featureEntries[req.key];
+        if (
+          existing &&
+          existing.ttfSha1 === sha1 &&
+          existing.attrs35.length > 0
+        ) {
+          return { kind: 'hit' as const };
         }
-      });
-      const validRendered = rendered.filter(
-        (e): e is { key: string; sha1: string; img: Float32Array } =>
-          e !== null,
+        const img = renderPangramImage(buf);
+        if (!img) return { kind: 'fail' as const };
+        return { kind: 'infer' as const, key: req.key, sha1, img };
+      } catch {
+        return { kind: 'fail' as const };
+      }
+    });
+
+    for (const r of results) {
+      if (!r || r.kind === 'fail') {
+        renderFailures += 1;
+      } else if (r.kind === 'hit') {
+        cacheHits += 1;
+      } else {
+        toInfer.push({ key: r.key, sha1: r.sha1, img: r.img });
+      }
+    }
+
+    console.log(
+      `    TTF/render stage done in ${((performance.now() - tRender) / 1000).toFixed(2)}s (hits=${cacheHits}, toInfer=${toInfer.length}, failed=${renderFailures}).`,
+    );
+
+    if (toInfer.length > 0) {
+      console.log(
+        `4/7 Running FontCLIP ViT-B/32 ONNX inference on ${toInfer.length} faces...`,
       );
-      const hogInputs: GlyphFeatureInput[] = validRendered.map((v) => {
-        const ink = new Float32Array(v.img.length);
-        for (let i = 0; i < ink.length; i++) ink[i] = 1 - v.img[i];
-        return {
-          glyphs: [
-            { width: MODEL_INPUT_SIZE, height: MODEL_INPUT_SIZE, data: ink },
-          ],
-        };
-      });
-      const extractor = new HOGGlyphFeatureExtractor();
-      const matrix = extractor.extract(hogInputs);
-      featureEntries = {};
-      for (let i = 0; i < validRendered.length; i++) {
-        featureEntries[validRendered[i].key] = {
-          ttfSha1: validRendered[i].sha1,
-          attrs35: matrix[i],
+      const tInf = performance.now();
+      const embeddings = await runFontCLIPInference(
+        modelPath,
+        toInfer.map((item) => item.img),
+      );
+      const attrs = projectToAttributeScores(embeddings, dirJson);
+      for (let i = 0; i < toInfer.length; i++) {
+        featureEntries[toInfer[i].key] = {
+          ttfSha1: toInfer[i].sha1,
+          attrs35: attrs[i],
         };
       }
-      featureAlgorithmName = extractor.name;
       console.log(
-        `    Rendered & extracted ${validRendered.length} HOG faces in ${((performance.now() - tRender) / 1000).toFixed(2)}s.`,
+        `    FontCLIP inference completed in ${((performance.now() - tInf) / 1000).toFixed(2)}s.`,
       );
     } else {
-      const dirRaw = await fs.readFile(directionsPath);
-      const directionsSha1 = crypto
-        .createHash('sha1')
-        .update(dirRaw)
-        .digest('hex');
-      const dirJson = JSON.parse(
-        dirRaw.toString('utf-8'),
-      ) as AttributeDirectionsFile;
-      featureAlgorithmName = 'fontclip-vit-b32-pangram-35attr';
-
-      const prevCache =
-        await readJsonIfExists<FeatureCacheFile>(FEATURE_CACHE_PATH);
-      featureEntries =
-        prevCache &&
-        prevCache.version === 1 &&
-        prevCache.algorithm === featureAlgorithmName &&
-        prevCache.directionsSha1 === directionsSha1
-          ? { ...prevCache.entries }
-          : {};
-
       console.log(
-        `3/7 Downloading TTFs & rendering FontCLIP 4-line pangrams (cache entries: ${Object.keys(featureEntries).length})...`,
+        '4/7 All face vectors loaded from cache; skipping ONNX inference.',
       );
-      const tRender = performance.now();
-      let cacheHits = 0;
-      let renderFailures = 0;
-      const toInfer: { key: string; sha1: string; img: Float32Array }[] = [];
-
-      const results = await runPool(resolvable, 24, async (req) => {
-        const url = urlMap.get(req.key);
-        if (!url) return null;
-        try {
-          const { buf, sha1 } = await downloadTtfCached(url);
-          const existing = featureEntries[req.key];
-          if (
-            existing &&
-            existing.ttfSha1 === sha1 &&
-            existing.attrs35.length > 0
-          ) {
-            return { kind: 'hit' as const };
-          }
-          const img = renderPangramImage(buf);
-          if (!img) return { kind: 'fail' as const };
-          return { kind: 'infer' as const, key: req.key, sha1, img };
-        } catch {
-          return { kind: 'fail' as const };
-        }
-      });
-
-      for (const r of results) {
-        if (!r || r.kind === 'fail') {
-          renderFailures += 1;
-        } else if (r.kind === 'hit') {
-          cacheHits += 1;
-        } else {
-          toInfer.push({ key: r.key, sha1: r.sha1, img: r.img });
-        }
-      }
-
-      console.log(
-        `    TTF/render stage done in ${((performance.now() - tRender) / 1000).toFixed(2)}s (hits=${cacheHits}, toInfer=${toInfer.length}, failed=${renderFailures}).`,
-      );
-
-      if (toInfer.length > 0) {
-        console.log(
-          `4/7 Running FontCLIP ViT-B/32 ONNX inference on ${toInfer.length} faces...`,
-        );
-        const tInf = performance.now();
-        const embeddings = await runFontCLIPInference(
-          modelPath,
-          toInfer.map((item) => item.img),
-        );
-        const attrs = projectToAttributeScores(embeddings, dirJson);
-        for (let i = 0; i < toInfer.length; i++) {
-          featureEntries[toInfer[i].key] = {
-            ttfSha1: toInfer[i].sha1,
-            attrs35: attrs[i],
-          };
-        }
-        console.log(
-          `    FontCLIP inference completed in ${((performance.now() - tInf) / 1000).toFixed(2)}s.`,
-        );
-      } else {
-        console.log(
-          '4/7 All face vectors loaded from cache; skipping ONNX inference.',
-        );
-      }
-
-      const featCacheOut: FeatureCacheFile = {
-        version: 1,
-        algorithm: featureAlgorithmName,
-        directionsSha1,
-        entries: featureEntries,
-      };
-      await fs.writeFile(FEATURE_CACHE_PATH, JSON.stringify(featCacheOut));
     }
+
+    const featCacheOut: FeatureCacheFile = {
+      version: 1,
+      algorithm: featureAlgorithmName,
+      directionsSha1,
+      entries: featureEntries,
+    };
+    await fs.writeFile(FEATURE_CACHE_PATH, JSON.stringify(featCacheOut));
 
     validCandidates = candidates.filter((c) => Boolean(featureEntries[c.id]));
 
@@ -1026,10 +917,8 @@ async function main() {
     }
   }
 
-  const featureMatrix = validCandidates.map(
-    (c) => featureEntries[c.id].attrs35,
-  );
-  const categories = validCandidates.map((c) => c.category);
+  const slices = prepareSlices(validCandidates, featureEntries);
+  const { features: featureMatrix, categories } = slices.base;
 
   // 5. AHC matching FontCluster's default .fontclusterdoc (z-scored, complete linkage, threshold 0.25)
   console.log(
@@ -1042,15 +931,12 @@ async function main() {
     distanceThreshold: 0.25,
     targetClusterCount: 0,
   });
-  const clusterLabels =
-    featureAlgorithmName === 'fontclip-vit-b32-pangram-35attr'
-      ? labelFontClipClusters(
-          ahc.labels,
-          featureMatrix,
-          FONTCLIP_ATTRIBUTES,
-          categories,
-        )
-      : categories.map((cat) => `${cat}-ish`);
+  const clusterLabels = labelFontClipClusters(
+    ahc.labels,
+    featureMatrix,
+    FONTCLIP_ATTRIBUTES,
+    categories,
+  );
   console.log(
     `    AHC produced ${ahc.clusterCount} clusters (cutHeight=${ahc.cutHeight.toFixed(4)}) in ${((performance.now() - tCluster) / 1000).toFixed(2)}s.`,
   );
@@ -1059,53 +945,13 @@ async function main() {
   console.log(
     `6/7 Projecting base map (mode=${args.mode}, standardizeBase=${standardizeBase}, anchorStrength=${args.anchorStrength}) + ShuffleSnap...`,
   );
-  const cols = Math.ceil(Math.sqrt(validCandidates.length));
-  const rows = Math.ceil(validCandidates.length / cols);
   const tLayout = performance.now();
-
-  const baseReducer = new UMAPReducer({
-    nNeighbors: 15,
-    minDist: 0.12,
-    nEpochs: 350,
-    pcaPreDims: 35,
-    seed: 42,
+  const base = fitBase(slices.base, {
+    seed: DEFAULT_SEED,
+    standardize: standardizeBase,
+    init: args.mode === 'baseline' ? 'random' : 'hinted',
   });
-
-  let baseRawPoints: Point2D[];
-  let basePoints: Point2D[];
-  let fittedBaseModel: ReturnType<UMAPReducer['fitAndTransformModel']> | null =
-    null;
-
-  if (args.mode === 'baseline') {
-    const res = baseReducer.projectWithHints(featureMatrix, {
-      standardize: standardizeBase,
-    });
-    baseRawPoints = res.rawPoints;
-    basePoints = res.points;
-  } else {
-    const initPoints = computeStyleHintedInit(featureMatrix, categories);
-    const model = baseReducer.fitAndTransformModel(featureMatrix, {
-      standardize: standardizeBase,
-      initPoints,
-      initScale: 4.0,
-    });
-    baseRawPoints = orientToStyleCompass(model.rawPoints, categories);
-    basePoints = normalizePointsUnitSquare(baseRawPoints);
-    if (args.mode === 'transform') {
-      fittedBaseModel = model;
-    }
-  }
-
-  const layoutEngine = new ShuffleSnapLayout();
-  const cells = layoutEngine.layout(basePoints, {
-    cols,
-    rows,
-    seed: 0,
-    windowSize: 8,
-    ratio: Math.SQRT2,
-    tol: 1e-12,
-    normalize: 'bbox',
-  });
+  const { cols, rows, points: basePoints, cells } = base;
   verifyShuffleSnap(basePoints, cells, cols, rows, 'base');
 
   const fonts: FontVariant[] = validCandidates.map((candidate, i) => ({
@@ -1133,74 +979,17 @@ async function main() {
   const weightMaps: Record<string, WeightMapLayout> = {};
 
   for (const w of WEIGHT_STEPS) {
-    const memberIndices: number[] = [];
-    const memberBaseRaw: Point2D[] = [];
-    const memberBaseNorm: Point2D[] = [];
-    const memberFeatures: number[][] = [];
-
-    for (let i = 0; i < fonts.length; i++) {
-      if (!fonts[i].availableWeights.includes(w)) continue;
-      memberIndices.push(i);
-      memberBaseRaw.push(baseRawPoints[i]);
-      memberBaseNorm.push(basePoints[i]);
-      const wKey = `${fonts[i].family}:${w}:normal`;
-      memberFeatures.push(featureEntries[wKey]?.attrs35 ?? featureMatrix[i]);
-    }
-
-    let wPoints: Point2D[];
-    if (args.mode === 'baseline') {
-      wPoints = memberBaseNorm;
-    } else if (args.mode === 'procrustes') {
-      const wReducer = new UMAPReducer({
-        nNeighbors: 15,
-        minDist: 0.12,
-        nEpochs: 350,
-        pcaPreDims: 35,
-        seed: 42 + w,
-      });
-      wPoints = wReducer.projectWithHints(memberFeatures, {
-        standardize: true,
-        postAlignAnchors: memberBaseRaw,
-        postAlignAllowReflection: true,
-      }).points;
-    } else if (args.mode === 'transform' && fittedBaseModel) {
-      const tRes = fittedBaseModel.transform(memberFeatures, {
-        standardize: true,
-      });
-      const aligned = orientToStyleCompass(
-        tRes.rawPoints,
-        memberIndices.map((idx) => fonts[idx].category),
-      );
-      wPoints = normalizePointsUnitSquare(aligned);
-    } else {
-      const wReducer = new UMAPReducer({
-        nNeighbors: 15,
-        minDist: 0.12,
-        nEpochs: 350,
-        pcaPreDims: 35,
-        seed: 42,
-      });
-      wPoints = wReducer.projectWithHints(memberFeatures, {
-        standardize: true,
-        initPoints: memberBaseRaw,
-        anchorPoints: memberBaseRaw,
-        anchorStrength: args.anchorStrength,
-        postAlignAnchors: memberBaseRaw,
-        postAlignAllowReflection: true,
-        initScale: 4.0,
-      }).points;
-    }
-
-    const wCols = Math.max(1, Math.ceil(Math.sqrt(memberIndices.length)));
-    const wRows = Math.max(1, Math.ceil(memberIndices.length / wCols));
-    const wCells = layoutEngine.layout(wPoints, {
+    const slice = slices.weights.get(w)!;
+    const { indices: memberIndices } = slice;
+    const {
+      points: wPoints,
+      cells: wCells,
       cols: wCols,
       rows: wRows,
-      seed: 0,
-      windowSize: 8,
-      ratio: Math.SQRT2,
-      tol: 1e-12,
-      normalize: 'bbox',
+    } = layoutWeight(w, slice, base, {
+      mode: args.mode,
+      seed: DEFAULT_SEED,
+      anchorStrength: args.anchorStrength,
     });
     verifyShuffleSnap(wPoints, wCells, wCols, wRows, `w${w}`);
 
@@ -1212,6 +1001,8 @@ async function main() {
         fontIdx,
         wCells[k].col,
         wCells[k].row,
+        Number(wPoints[k].x.toFixed(4)),
+        Number(wPoints[k].y.toFixed(4)),
       ]),
     };
   }
@@ -1230,9 +1021,9 @@ async function main() {
           : 'umap-2d';
 
   const dataset: FontDataset = {
-    version: '5.3.0',
+    version: '5.4.0',
     generatedAt: new Date().toISOString(),
-    algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${modeTag}+${layoutEngine.name}`,
+    algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${modeTag}+${SNAP_NAME}`,
     gridCols: cols,
     gridRows: rows,
     totalFonts: fonts.length,

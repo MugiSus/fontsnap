@@ -1,31 +1,8 @@
-import type { Point2D } from '../pipeline/interfaces.ts';
 import type { FontDataset } from '../types/font.ts';
 import type {
   MapWorkerRequest,
   MapWorkerResponse,
 } from '../workers/map.worker.ts';
-
-export interface ShuffleSnapWorkerResult {
-  cols: number;
-  rows: number;
-  cells: { col: number; row: number }[];
-  gridIndex: Int32Array;
-  elapsedMs: number;
-}
-
-export interface GlyphShuffleSnapWorkerResult {
-  cols: number;
-  rows: number;
-  cells: { col: number; row: number }[];
-  gridIndex: Int32Array;
-  points: Point2D[];
-  clusterIds: Int32Array;
-  clusterAngles: Float64Array;
-  clusterColors: [number, number, number][];
-  clusterCssColors: string[];
-  clusterLabels: string[];
-  elapsedMs: number;
-}
 
 export interface DatasetWorkerResult {
   dataset: FontDataset;
@@ -38,8 +15,7 @@ type PendingResolver = {
 };
 
 /**
- * Persistent Web Worker client shared across dataset loading, script-filtered
- * ShuffleSnap, and live glyph-bitmap HOG+UMAP+AHC+ShuffleSnap recomputation.
+ * Persistent Web Worker client for off-main-thread dataset fetching and grid indexing.
  */
 class MapWorkerClient {
   private worker: Worker | null = null;
@@ -66,28 +42,6 @@ class MapWorkerClient {
           dataset: msg.dataset,
           gridIndex: msg.gridIndex,
         } satisfies DatasetWorkerResult);
-      } else if (msg.type === 'shufflesnap-done') {
-        entry.resolve({
-          cols: msg.cols,
-          rows: msg.rows,
-          cells: msg.cells,
-          gridIndex: msg.gridIndex,
-          elapsedMs: msg.elapsedMs,
-        } satisfies ShuffleSnapWorkerResult);
-      } else if (msg.type === 'glyph-shufflesnap-done') {
-        entry.resolve({
-          cols: msg.cols,
-          rows: msg.rows,
-          cells: msg.cells,
-          gridIndex: msg.gridIndex,
-          points: msg.points,
-          clusterIds: msg.clusterIds,
-          clusterAngles: msg.clusterAngles,
-          clusterColors: msg.clusterColors,
-          clusterCssColors: msg.clusterCssColors,
-          clusterLabels: msg.clusterLabels,
-          elapsedMs: msg.elapsedMs,
-        } satisfies GlyphShuffleSnapWorkerResult);
       }
     };
 
@@ -115,7 +69,6 @@ class MapWorkerClient {
 
   private send<T>(
     buildRequest: (requestId: number) => MapWorkerRequest,
-    transfer?: Transferable[],
   ): Promise<T> {
     const requestId = this.nextRequestId++;
     const worker = this.getWorker();
@@ -124,11 +77,7 @@ class MapWorkerClient {
         resolve: resolve as (value: unknown) => void,
         reject,
       });
-      if (transfer && transfer.length > 0) {
-        worker.postMessage(buildRequest(requestId), transfer);
-      } else {
-        worker.postMessage(buildRequest(requestId));
-      }
+      worker.postMessage(buildRequest(requestId));
     });
   }
 
@@ -146,45 +95,6 @@ class MapWorkerClient {
       requestId,
       dataset,
     }));
-  }
-
-  runShuffleSnap(
-    points: Point2D[],
-    cols: number,
-    rows: number,
-    seed = 0,
-  ): Promise<ShuffleSnapWorkerResult> {
-    return this.send<ShuffleSnapWorkerResult>((requestId) => ({
-      type: 'shufflesnap',
-      requestId,
-      points,
-      cols,
-      rows,
-      seed,
-    }));
-  }
-
-  runGlyphShuffleSnap(
-    bitmaps: Uint8Array,
-    fontCount: number,
-    tileSize: number,
-    cols: number,
-    rows: number,
-    seed = 0,
-  ): Promise<GlyphShuffleSnapWorkerResult> {
-    return this.send<GlyphShuffleSnapWorkerResult>(
-      (requestId) => ({
-        type: 'glyph-shufflesnap',
-        requestId,
-        bitmaps,
-        fontCount,
-        tileSize,
-        cols,
-        rows,
-        seed,
-      }),
-      [bitmaps.buffer],
-    );
   }
 }
 

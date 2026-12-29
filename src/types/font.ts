@@ -44,13 +44,15 @@ export interface FontVariant {
 
 /**
  * Compact per-weight ShuffleSnap grid layout.
- * Each entry is `[fontIndexInDataset, gridX, gridY]`.
+ * Each entry is `[fontIndexInDataset, gridX, gridY, embedX?, embedY?]`.
  */
+export type WeightMapEntry = [number, number, number, number?, number?];
+
 export interface WeightMapLayout {
   weight: WeightStep;
   gridCols: number;
   gridRows: number;
-  entries: [number, number, number][];
+  entries: WeightMapEntry[];
 }
 
 export interface FontDataset {
@@ -125,6 +127,8 @@ export function withFontWeight(
   weight: number,
   gridX = font.gridX,
   gridY = font.gridY,
+  embedX = font.embedX,
+  embedY = font.embedY,
 ): FontVariant {
   return {
     ...font,
@@ -132,5 +136,7 @@ export function withFontWeight(
     weightLabel: formatWeightStyle(weight, font.style),
     gridX,
     gridY,
+    embedX,
+    embedY,
   };
 }

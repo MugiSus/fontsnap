@@ -1,8 +1,9 @@
 import { WheelGestureClassifier } from './wheelGesture.ts';
 import { MAP_FISHEYE_FALLOFF, unwarpDualFisheyePoint } from './fisheyeMath.ts';
+import { easeInOutCubic } from './shuffleMorph.ts';
 
 export const BASE_CELL_SIZE = 96;
-const MIN_ZOOM = 0.1;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 4.0;
 const DRAG_THRESHOLD_PX = 4;
 
@@ -29,10 +30,29 @@ export interface FisheyeHitState {
   center3Y?: number;
 }
 
+export interface CameraViewportState {
+  centerX: number;
+  centerY: number;
+  zoom: number;
+}
+
+export interface CameraAnimateOptions {
+  durationMs: number;
+  delayMs?: number;
+  reducedMotion?: boolean;
+  onComplete?: () => void;
+  onCancel?: () => void;
+}
+
 export interface MapCameraCallbacks {
   getCanvasRect: () => DOMRect | null;
   getGridSize: () => { cols: number; rows: number };
   getFisheyeState?: () => FisheyeHitState;
+  pickWorldCell?: (
+    worldX: number,
+    worldY: number,
+    zoom: number,
+  ) => GridCoord | null | undefined;
   onRenderNeeded: () => void;
   onNavigatingChange: (navigating: boolean) => void;
   onHoverCellChange: (cell: GridCoord | null) => void;
@@ -90,6 +110,21 @@ export class MapCameraController {
   private pinchAnchorWorldX = 0;
   private pinchAnchorWorldY = 0;
 
+  // Smooth camera transition state (e.g. fit-all / restore on ShuffleSnap toggle)
+  private anim: {
+    startMs: number | null;
+    delayMs: number;
+    durationMs: number;
+    fromX: number;
+    fromY: number;
+    fromLogZoom: number;
+    toX: number;
+    toY: number;
+    toLogZoom: number;
+    onComplete?: () => void;
+    onCancel?: () => void;
+  } | null = null;
+
   constructor(callbacks: MapCameraCallbacks) {
     this.cb = callbacks;
   }
@@ -117,11 +152,121 @@ export class MapCameraController {
     return this.crosshairActive;
   }
 
+  getViewportState(): CameraViewportState {
+    return {
+      centerX: this.centerX,
+      centerY: this.centerY,
+      zoom: this.zoom,
+    };
+  }
+
+  computeFitAllView(padFactor = 0.88): CameraViewportState | null {
+    const rect = this.cb.getCanvasRect();
+    const { cols, rows } = this.cb.getGridSize();
+    if (
+      !rect ||
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      cols <= 0 ||
+      rows <= 0
+    ) {
+      return null;
+    }
+    const worldW = cols * BASE_CELL_SIZE;
+    const worldH = rows * BASE_CELL_SIZE;
+    const fitZoom = Math.min(
+      (rect.width * padFactor) / worldW,
+      (rect.height * padFactor) / worldH,
+    );
+    return {
+      centerX: worldW / 2,
+      centerY: worldH / 2,
+      zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, fitZoom)),
+    };
+  }
+
+  fitAllToGrid(padFactor = 0.88): void {
+    const target = this.computeFitAllView(padFactor);
+    if (!target) return;
+    this.cancelAnimation();
+    this.centerX = target.centerX;
+    this.centerY = target.centerY;
+    this.zoom = target.zoom;
+    const { cols, rows } = this.cb.getGridSize();
+    this.prevGridCols = cols;
+    this.prevGridRows = rows;
+    this.hasInitialized = true;
+    this.cb.onRenderNeeded();
+  }
+
+  animateTo(target: CameraViewportState, options: CameraAnimateOptions): void {
+    const clampedZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, target.zoom));
+    if (options.reducedMotion || options.durationMs <= 0) {
+      this.anim = null;
+      this.centerX = target.centerX;
+      this.centerY = target.centerY;
+      this.zoom = clampedZoom;
+      options.onComplete?.();
+      this.cb.onRenderNeeded();
+      return;
+    }
+    this.anim = {
+      startMs: null,
+      delayMs: Math.max(0, options.delayMs ?? 0),
+      durationMs: options.durationMs,
+      fromX: this.centerX,
+      fromY: this.centerY,
+      fromLogZoom: Math.log(Math.max(MIN_ZOOM, this.zoom)),
+      toX: target.centerX,
+      toY: target.centerY,
+      toLogZoom: Math.log(clampedZoom),
+      onComplete: options.onComplete,
+      onCancel: options.onCancel,
+    };
+    this.cb.onRenderNeeded();
+  }
+
+  stepAnimation(nowMs: number): boolean {
+    const anim = this.anim;
+    if (!anim) return false;
+    if (anim.startMs === null) {
+      anim.startMs = nowMs;
+    }
+    const elapsed = nowMs - anim.startMs;
+    if (elapsed < anim.delayMs) {
+      return true;
+    }
+    const rawT = (elapsed - anim.delayMs) / anim.durationMs;
+    if (rawT >= 1) {
+      this.centerX = anim.toX;
+      this.centerY = anim.toY;
+      this.zoom = Math.exp(anim.toLogZoom);
+      const onComplete = anim.onComplete;
+      this.anim = null;
+      onComplete?.();
+      return false;
+    }
+    const t = easeInOutCubic(rawT);
+    this.centerX = anim.fromX + (anim.toX - anim.fromX) * t;
+    this.centerY = anim.fromY + (anim.toY - anim.fromY) * t;
+    this.zoom = Math.exp(
+      anim.fromLogZoom + (anim.toLogZoom - anim.fromLogZoom) * t,
+    );
+    return true;
+  }
+
+  cancelAnimation(): void {
+    const onCancel = this.anim?.onCancel;
+    this.anim = null;
+    onCancel?.();
+  }
+
   fitToGrid(): void {
     const rect = this.cb.getCanvasRect();
     const { cols, rows } = this.cb.getGridSize();
     if (!rect || rect.width === 0 || rect.height === 0 || cols === 0) return;
 
+    this.cancelAnimation();
     const desiredCols = Math.max(
       4,
       Math.min(10, cols, Math.round(rect.width / BASE_CELL_SIZE)),
@@ -165,6 +310,7 @@ export class MapCameraController {
   }
 
   centerOnCell(col: number, row: number): void {
+    this.cancelAnimation();
     this.centerX = (col + 0.5) * BASE_CELL_SIZE;
     this.centerY = (row + 0.5) * BASE_CELL_SIZE;
     this.cb.onRenderNeeded();
@@ -178,6 +324,7 @@ export class MapCameraController {
     const rect = this.cb.getCanvasRect();
     if (!rect || rect.width === 0 || rect.height === 0) return;
 
+    this.cancelAnimation();
     const viewW = rect.width / this.zoom;
     const viewH = rect.height / this.zoom;
     const halfW = viewW / 2;
@@ -212,6 +359,7 @@ export class MapCameraController {
   }
 
   zoomAtCenter(factor: number): void {
+    this.cancelAnimation();
     const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
     if (nextZoom === this.zoom) return;
     this.zoom = nextZoom;
@@ -221,6 +369,7 @@ export class MapCameraController {
   zoomAtCell(col: number, row: number, factor: number): void {
     const rect = this.cb.getCanvasRect();
     if (!rect || rect.width === 0 || rect.height === 0) return;
+    this.cancelAnimation();
     const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
     if (nextZoom === this.zoom) return;
     const worldX = (col + 0.5) * BASE_CELL_SIZE;
@@ -234,12 +383,13 @@ export class MapCameraController {
     this.cb.onRenderNeeded();
   }
 
-  screenToCell(clientX: number, clientY: number): GridCoord | null {
-    const rect = this.cb.getCanvasRect();
+  private screenPointToCell(
+    rawSx: number,
+    rawSy: number,
+    rect: DOMRect,
+  ): GridCoord | null {
     const { cols, rows } = this.cb.getGridSize();
-    if (!rect || cols === 0 || rows === 0) return null;
-    const rawSx = clientX - rect.left;
-    const rawSy = clientY - rect.top;
+    if (cols === 0 || rows === 0) return null;
     const fisheye = this.cb.getFisheyeState?.();
     const strength = fisheye?.strength ?? 0;
     const strength2 = fisheye?.strength2 ?? 0;
@@ -267,10 +417,22 @@ export class MapCameraController {
     const { camX, camY } = this.getSnapshot(rect.width, rect.height);
     const wx = camX + sx / this.zoom;
     const wy = camY + sy / this.zoom;
+    const picked = this.cb.pickWorldCell?.(wx, wy, this.zoom);
+    if (picked !== undefined) return picked;
     const col = Math.floor(wx / BASE_CELL_SIZE);
     const row = Math.floor(wy / BASE_CELL_SIZE);
     if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
     return { col, row };
+  }
+
+  screenToCell(clientX: number, clientY: number): GridCoord | null {
+    const rect = this.cb.getCanvasRect();
+    if (!rect) return null;
+    return this.screenPointToCell(
+      clientX - rect.left,
+      clientY - rect.top,
+      rect,
+    );
   }
 
   getViewportCenterCell(): GridCoord | null {
@@ -278,6 +440,16 @@ export class MapCameraController {
     if (!this.hasInitialized || cols === 0 || rows === 0) {
       return null;
     }
+    const rect = this.cb.getCanvasRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return this.screenPointToCell(rect.width * 0.5, rect.height * 0.5, rect);
+    }
+    const picked = this.cb.pickWorldCell?.(
+      this.centerX,
+      this.centerY,
+      this.zoom,
+    );
+    if (picked !== undefined) return picked;
     const col = Math.floor(this.centerX / BASE_CELL_SIZE);
     const row = Math.floor(this.centerY / BASE_CELL_SIZE);
     if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
@@ -300,6 +472,7 @@ export class MapCameraController {
     nextMode: Exclude<NavigationMode, 'idle'>,
     useCrosshair: boolean,
   ): void {
+    this.cancelAnimation();
     this.mode = nextMode;
     if (useCrosshair !== this.crosshairActive) {
       this.crosshairActive = useCrosshair;
@@ -538,6 +711,8 @@ export class MapCameraController {
       this.endNavigation(false);
     }
 
+    this.cancelAnimation();
+
     if (action.type === 'pan') {
       this.centerX += action.dx / this.zoom;
       this.centerY += action.dy / this.zoom;
@@ -562,6 +737,7 @@ export class MapCameraController {
   }
 
   dispose(): void {
+    this.cancelAnimation();
     this.activePointers.clear();
   }
 }

@@ -1,4 +1,4 @@
-import type { FontVariant } from '../types/font.ts';
+import type { FontStyle, FontVariant } from '../types/font.ts';
 import { getFontFaceKey } from '../types/font.ts';
 import { invalidateFallbackCache } from './fontFallbackDetector.ts';
 
@@ -24,6 +24,306 @@ interface QueuedFace {
   full: boolean;
 }
 
+export interface ParsedFontFaceRule {
+  family: string;
+  src: string;
+  style: string;
+  weight: string;
+  stretch?: string;
+  unicodeRange?: string;
+  display?: FontDisplay;
+  featureSettings?: string;
+  ascentOverride?: string;
+  descentOverride?: string;
+  lineGapOverride?: string;
+}
+
+const VALID_FONT_DISPLAYS = new Set<FontDisplay>([
+  'auto',
+  'block',
+  'fallback',
+  'optional',
+  'swap',
+]);
+
+let fontFaceParsesCssFamily: boolean | null = null;
+
+function formatFontFaceFamilyArg(rawFamily: string): string {
+  if (fontFaceParsesCssFamily === null) {
+    try {
+      const probe = new FontFace('1Test', 'url(https://fonts.gstatic.com/)');
+      fontFaceParsesCssFamily =
+        probe.status === 'error' || !probe.family.includes('1Test');
+    } catch {
+      fontFaceParsesCssFamily = true;
+    }
+  }
+  return fontFaceParsesCssFamily ? JSON.stringify(rawFamily) : rawFamily;
+}
+
+function unquoteCssString(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === "'" || first === '"') && last === first) {
+      return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+  }
+  return trimmed;
+}
+
+function stripCssComments(cssText: string): string {
+  let out = '';
+  let quote: string | null = null;
+  for (let i = 0; i < cssText.length; i++) {
+    const ch = cssText[i];
+    if (quote !== null) {
+      out += ch;
+      if (ch === '\\' && i + 1 < cssText.length) {
+        out += cssText[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && cssText[i + 1] === '*') {
+      const end = cssText.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function splitCssDeclarations(block: string): string[] {
+  const decls: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  let parenDepth = 0;
+
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i];
+    if (quote !== null) {
+      current += ch;
+      if (ch === '\\' && i + 1 < block.length) {
+        current += block[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth--;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed) decls.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) decls.push(tail);
+  return decls;
+}
+
+export function parseGoogleFontCss(cssText: string): ParsedFontFaceRule[] {
+  const cleaned = stripCssComments(cssText);
+  const rules: ParsedFontFaceRule[] = [];
+  const blockRe = /@font-face\s*\{([^}]*)\}/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = blockRe.exec(cleaned)) !== null) {
+    const decls = splitCssDeclarations(match[1]);
+    let family = '';
+    let src = '';
+    let style = 'normal';
+    let weight = '400';
+    let stretch: string | undefined;
+    let unicodeRange: string | undefined;
+    let display: FontDisplay | undefined;
+    let featureSettings: string | undefined;
+    let ascentOverride: string | undefined;
+    let descentOverride: string | undefined;
+    let lineGapOverride: string | undefined;
+
+    for (let i = 0; i < decls.length; i++) {
+      const decl = decls[i];
+      const colonIdx = decl.indexOf(':');
+      if (colonIdx === -1) continue;
+      const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+      const val = decl.slice(colonIdx + 1).trim();
+      if (!val) continue;
+
+      switch (prop) {
+        case 'font-family':
+          family = unquoteCssString(val);
+          break;
+        case 'src':
+          src = val;
+          break;
+        case 'font-style':
+          style = val.toLowerCase();
+          break;
+        case 'font-weight':
+          weight = val.toLowerCase();
+          break;
+        case 'font-stretch':
+          stretch = val;
+          break;
+        case 'unicode-range':
+          unicodeRange = val;
+          break;
+        case 'font-display': {
+          const candidate = val.toLowerCase() as FontDisplay;
+          if (VALID_FONT_DISPLAYS.has(candidate)) {
+            display = candidate;
+          }
+          break;
+        }
+        case 'font-feature-settings':
+          featureSettings = val;
+          break;
+        case 'ascent-override':
+          ascentOverride = val;
+          break;
+        case 'descent-override':
+          descentOverride = val;
+          break;
+        case 'line-gap-override':
+          lineGapOverride = val;
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (!family || !src) continue;
+    const rule: ParsedFontFaceRule = { family, src, style, weight };
+    if (stretch !== undefined) rule.stretch = stretch;
+    if (unicodeRange !== undefined) rule.unicodeRange = unicodeRange;
+    if (display !== undefined) rule.display = display;
+    if (featureSettings !== undefined) rule.featureSettings = featureSettings;
+    if (ascentOverride !== undefined) rule.ascentOverride = ascentOverride;
+    if (descentOverride !== undefined) rule.descentOverride = descentOverride;
+    if (lineGapOverride !== undefined) rule.lineGapOverride = lineGapOverride;
+    rules.push(rule);
+  }
+
+  return rules;
+}
+
+function parseWeightToken(token: string): number {
+  if (token === 'normal') return 400;
+  if (token === 'bold') return 700;
+  return Number(token);
+}
+
+function weightMatchesRule(targetWeight: number, ruleWeight: string): boolean {
+  const parts = ruleWeight.trim().toLowerCase().split(/\s+/);
+  if (parts.length === 1) {
+    return parseWeightToken(parts[0]) === targetWeight;
+  }
+  if (parts.length === 2) {
+    const min = parseWeightToken(parts[0]);
+    const max = parseWeightToken(parts[1]);
+    return (
+      Number.isFinite(min) &&
+      Number.isFinite(max) &&
+      targetWeight >= min &&
+      targetWeight <= max
+    );
+  }
+  return false;
+}
+
+export function matchesFontFaceRule(
+  rule: ParsedFontFaceRule,
+  family: string,
+  weight: number,
+  style: FontStyle,
+): boolean {
+  if (rule.family.toLowerCase() !== family.toLowerCase()) return false;
+  const ruleStyle = rule.style.trim().toLowerCase();
+  const styleOk =
+    style === 'italic'
+      ? ruleStyle === 'italic' || ruleStyle.startsWith('oblique')
+      : ruleStyle === 'normal';
+  if (!styleOk) return false;
+  return weightMatchesRule(weight, rule.weight);
+}
+
+function createFontFace(rule: ParsedFontFaceRule): FontFace | null {
+  if (typeof FontFace === 'undefined') return null;
+  const familyArg = formatFontFaceFamilyArg(rule.family);
+  const fullDescriptors: FontFaceDescriptors = {
+    style: rule.style,
+    weight: rule.weight,
+  };
+  if (rule.stretch !== undefined) fullDescriptors.stretch = rule.stretch;
+  if (rule.unicodeRange !== undefined) {
+    fullDescriptors.unicodeRange = rule.unicodeRange;
+  }
+  if (rule.display !== undefined) fullDescriptors.display = rule.display;
+  if (rule.featureSettings !== undefined) {
+    fullDescriptors.featureSettings = rule.featureSettings;
+  }
+  if (rule.ascentOverride !== undefined) {
+    fullDescriptors.ascentOverride = rule.ascentOverride;
+  }
+  if (rule.descentOverride !== undefined) {
+    fullDescriptors.descentOverride = rule.descentOverride;
+  }
+  if (rule.lineGapOverride !== undefined) {
+    fullDescriptors.lineGapOverride = rule.lineGapOverride;
+  }
+
+  try {
+    const face = new FontFace(familyArg, rule.src, fullDescriptors);
+    if (face.status !== 'error') return face;
+  } catch {
+    // Retry below with core descriptors for older engines
+  }
+
+  const coreDescriptors: FontFaceDescriptors = {
+    style: rule.style,
+    weight: rule.weight,
+  };
+  if (rule.unicodeRange !== undefined) {
+    coreDescriptors.unicodeRange = rule.unicodeRange;
+  }
+  if (rule.display !== undefined) coreDescriptors.display = rule.display;
+
+  try {
+    const face = new FontFace(familyArg, rule.src, coreDescriptors);
+    return face.status !== 'error' ? face : null;
+  } catch {
+    return null;
+  }
+}
+
 function uniqueChars(text: string): string {
   const set = new Set<string>();
   for (const ch of text) {
@@ -34,17 +334,24 @@ function uniqueChars(text: string): string {
 
 /**
  * High-speed lazy Google Fonts CSS2 loader:
+ * - Fetches CSS2 rules via `fetch()`, parses `@font-face` blocks, and registers
+ *   `FontFace` instances synchronously with `document.fonts.add()` (avoiding
+ *   `<link>` stylesheet accumulation and WebKit's delayed CSSOM commit race)
  * - Uses tiny `&text=` subset requests for map cells (1-3 KB per font even for CJK!)
- * - Requests full font stylesheet for the active Specimen detail view
+ * - Registers full unicode-range faces for the active Specimen detail view and prunes
+ *   superseded subset faces from `document.fonts`
  * - Preserves caller priority order (center-outward from viewport)
- * - Fires up to 4 parallel stylesheet batches immediately without artificial timer stalls
+ * - Fires up to `MAX_CONCURRENT_SUBSET_BATCHES` parallel subset batches immediately
  */
-class GoogleFontLoader {
+export class GoogleFontLoader {
   private fullAttached = new Set<string>();
   private loadingKeys = new Set<string>();
   private failedUntil = new Map<string, number>();
   private loadedCharsByFace = new Map<string, Set<string>>();
   private loadedFacesByKey = new Map<string, Set<FontFace>>();
+  private subsetFacesByKey = new Map<string, Map<string, FontFace>>();
+  private fullFacesByKey = new Map<string, Map<string, FontFace>>();
+  private fullRulesByKey = new Map<string, ParsedFontFaceRule[]>();
   private fallbackCharsByFace = new Map<string, Set<string>>();
   private queuedFull = new Map<string, QueuedFace>();
   private queuedSubsets = new Map<string, QueuedFace>();
@@ -194,7 +501,7 @@ class GoogleFontLoader {
 
   /**
    * Requests a font face. Pass `full = true` for the detail Specimen (loads full
-   * unicode-range stylesheet) or `full = false` for compact `&text=` map subsetting.
+   * unicode-range faces) or `full = false` for compact `&text=` map subsetting.
    */
   request(
     font: FontVariant,
@@ -263,10 +570,18 @@ class GoogleFontLoader {
       }
     }
 
-    // If full stylesheet is already attached, load only the newly requested chars directly
+    // If full faces are already registered, load only the newly requested chars directly
     if (this.fullAttached.has(faceKey)) {
       this.loadingKeys.add(subsetKey);
-      this.loadGlyphFaces(font, weight, faceKey, subsetKey, sampleText, 0);
+      this.loadFullGlyphFaces(
+        font,
+        weight,
+        faceKey,
+        subsetKey,
+        sampleText,
+        0,
+        false,
+      );
       return false;
     }
 
@@ -372,6 +687,107 @@ class GoogleFontLoader {
     }
   }
 
+  private registerRules(
+    registry: Map<string, Map<string, FontFace>>,
+    faceKey: string,
+    rules: readonly ParsedFontFaceRule[],
+  ): FontFace[] {
+    let map = registry.get(faceKey);
+    if (!map) {
+      map = new Map<string, FontFace>();
+      registry.set(faceKey, map);
+    }
+
+    const seen = new Set<FontFace>();
+    const result: FontFace[] = [];
+
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      const existing = map.get(rule.src);
+      if (existing) {
+        if (existing.status !== 'error') {
+          if (!seen.has(existing)) {
+            seen.add(existing);
+            result.push(existing);
+          }
+          continue;
+        }
+        document.fonts.delete(existing);
+        map.delete(rule.src);
+        this.loadedFacesByKey.get(faceKey)?.delete(existing);
+      }
+
+      const face = createFontFace(rule);
+      if (!face) continue;
+      map.set(rule.src, face);
+      document.fonts.add(face);
+      seen.add(face);
+      result.push(face);
+    }
+
+    return result;
+  }
+
+  private failItem(item: QueuedFace, onDone?: () => void): void {
+    this.loadingKeys.delete(item.subsetKey);
+    this.failedUntil.set(
+      item.subsetKey,
+      performance.now() + FAILED_RETRY_COOLDOWN_MS,
+    );
+    for (const listener of this.settledListeners) {
+      listener(item.font.id, item.weight, false);
+    }
+    onDone?.();
+  }
+
+  private recordLoadedFaces(
+    font: FontVariant,
+    weight: number,
+    faceKey: string,
+    subsetKey: string,
+    text: string,
+    loadedFaces: readonly FontFace[],
+    resetLoadedChars: boolean,
+  ): void {
+    this.loadingKeys.delete(subsetKey);
+    this.failedUntil.delete(subsetKey);
+
+    let faceSet = this.loadedFacesByKey.get(faceKey);
+    if (!faceSet) {
+      faceSet = new Set<FontFace>();
+      this.loadedFacesByKey.set(faceKey, faceSet);
+    }
+    for (let i = 0; i < loadedFaces.length; i++) {
+      faceSet.add(loadedFaces[i]);
+    }
+
+    // Clear any prior fallback flags for chars that now loaded (e.g. full upgrade)
+    const fbChars = this.fallbackCharsByFace.get(faceKey);
+    if (fbChars) {
+      for (const ch of text) {
+        if (ch.trim()) fbChars.delete(ch);
+      }
+    }
+
+    invalidateFallbackCache(faceKey);
+    let chars = resetLoadedChars
+      ? undefined
+      : this.loadedCharsByFace.get(faceKey);
+    if (!chars) {
+      chars = new Set<string>();
+      this.loadedCharsByFace.set(faceKey, chars);
+    }
+    for (const ch of text) {
+      if (ch.trim()) chars.add(ch);
+    }
+    for (const listener of this.listeners) {
+      listener(font.id, weight);
+    }
+    for (const listener of this.settledListeners) {
+      listener(font.id, weight, true);
+    }
+  }
+
   private loadStylesheetBatch(
     batch: QueuedFace[],
     subsetChars: string | null,
@@ -424,15 +840,12 @@ class GoogleFontLoader {
       };
     };
 
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = href;
-
-    let linkSettled = false;
+    const controller = new AbortController();
+    let fetchSettled = false;
     const failBatch = () => {
-      if (linkSettled) return;
-      linkSettled = true;
-      clearTimeout(linkTimer);
+      if (fetchSettled) return;
+      fetchSettled = true;
+      clearTimeout(fetchTimer);
       const retryAt = performance.now() + FAILED_RETRY_COOLDOWN_MS;
       for (const item of batch) {
         this.loadingKeys.delete(item.subsetKey);
@@ -445,62 +858,122 @@ class GoogleFontLoader {
       finishBatchSlot();
     };
 
-    const linkTimer = setTimeout(failBatch, STYLESHEET_TIMEOUT_MS);
+    const fetchTimer = setTimeout(() => {
+      controller.abort();
+      failBatch();
+    }, STYLESHEET_TIMEOUT_MS);
 
-    link.onload = () => {
-      if (linkSettled) return;
-      linkSettled = true;
-      clearTimeout(linkTimer);
-      for (const item of batch) {
-        if (item.full) {
-          this.fullAttached.add(item.faceKey);
+    fetch(href, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
-        this.loadGlyphFaces(
-          item.font,
-          item.weight,
-          item.faceKey,
-          item.subsetKey,
-          item.sampleText,
-          0,
-          makeItemDone(),
-        );
-      }
-    };
+        return res.text();
+      })
+      .then((cssText) => {
+        if (fetchSettled) return;
+        fetchSettled = true;
+        clearTimeout(fetchTimer);
+        const parsedRules = parseGoogleFontCss(cssText);
 
-    link.onerror = failBatch;
+        for (const item of batch) {
+          const done = makeItemDone();
+          const matchingRules = parsedRules.filter((r) =>
+            matchesFontFaceRule(
+              r,
+              item.font.family,
+              item.weight,
+              item.font.style,
+            ),
+          );
 
-    document.head.appendChild(link);
+          if (item.full) {
+            if (matchingRules.length === 0) {
+              this.failItem(item, done);
+              continue;
+            }
+            const registered = this.registerRules(
+              this.fullFacesByKey,
+              item.faceKey,
+              matchingRules,
+            );
+            if (registered.length === 0) {
+              this.failItem(item, done);
+              continue;
+            }
+            this.fullRulesByKey.set(item.faceKey, matchingRules);
+            this.fullAttached.add(item.faceKey);
+            this.loadFullGlyphFaces(
+              item.font,
+              item.weight,
+              item.faceKey,
+              item.subsetKey,
+              item.sampleText,
+              0,
+              true,
+              done,
+            );
+          } else if (this.fullAttached.has(item.faceKey)) {
+            // Full faces arrived while this subset fetch was in-flight; avoid
+            // re-registering subset faces and load the chars from the full set.
+            this.loadFullGlyphFaces(
+              item.font,
+              item.weight,
+              item.faceKey,
+              item.subsetKey,
+              item.sampleText,
+              0,
+              false,
+              done,
+            );
+          } else if (matchingRules.length === 0) {
+            this.failItem(item, done);
+          } else {
+            this.loadSubsetFaces(item, matchingRules, 0, done);
+          }
+        }
+      })
+      .catch(failBatch);
   }
 
-  private loadGlyphFaces(
-    font: FontVariant,
-    weight: number,
-    faceKey: string,
-    subsetKey: string,
-    text: string,
+  private loadSubsetFaces(
+    item: QueuedFace,
+    rules: readonly ParsedFontFaceRule[],
     attempt: number,
     onDone?: () => void,
   ): void {
-    const fontSpec = `${font.style} ${weight} 24px "${font.family}"`;
-    // Include U+0020 space so full-stylesheet fonts (whose unicode-range may not
-    // cover e.g. CJK preview chars) still match their loaded base face instead of
-    // resolving `[]` and misreporting a network failure.
-    const loadText = `${text} `;
+    const { font, weight, faceKey, subsetKey, sampleText: text } = item;
+
+    if (this.fullAttached.has(faceKey)) {
+      this.loadFullGlyphFaces(
+        font,
+        weight,
+        faceKey,
+        subsetKey,
+        text,
+        0,
+        false,
+        onDone,
+      );
+      return;
+    }
+
+    const facesToLoad = this.registerRules(
+      this.subsetFacesByKey,
+      faceKey,
+      rules,
+    );
+    if (facesToLoad.length === 0) {
+      this.failItem(item, onDone);
+      return;
+    }
 
     let settled = false;
     const fail = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      this.loadingKeys.delete(subsetKey);
-      this.failedUntil.set(
-        subsetKey,
-        performance.now() + FAILED_RETRY_COOLDOWN_MS,
-      );
-      for (const listener of this.settledListeners) {
-        listener(font.id, weight, false);
-      }
-      onDone?.();
+      this.failItem(item, onDone);
     };
 
     const markMissingGlyphFallback = () => {
@@ -528,80 +1001,89 @@ class GoogleFontLoader {
 
     const timer = setTimeout(fail, FONT_LOAD_TIMEOUT_MS);
 
-    document.fonts
-      .load(fontSpec, loadText)
-      .then((faces) => {
+    Promise.allSettled(facesToLoad.map((face) => face.load())).then(
+      (results) => {
         if (settled) return;
-        const loadedFaces = Array.isArray(faces)
-          ? faces.filter((f) => f.status === 'loaded')
-          : [];
 
-        // On iOS/iPadOS WebKit, `<link>` onload can fire slightly before `@font-face`
-        // rules are committed to `document.fonts`, causing `.load()` to resolve `[]`.
-        // Retry once after a short delay instead of falsely marking the font ready.
-        if (loadedFaces.length === 0 && attempt === 0) {
+        // Full upgraded while this subset `.load()` was in flight; clean up
+        // the subset faces and avoid re-adding them to `loadedFacesByKey`.
+        if (this.fullAttached.has(faceKey)) {
+          const subsetMap = this.subsetFacesByKey.get(faceKey);
+          const loadedSet = this.loadedFacesByKey.get(faceKey);
+          for (let i = 0; i < facesToLoad.length; i++) {
+            const sub = facesToLoad[i];
+            document.fonts.delete(sub);
+            loadedSet?.delete(sub);
+            if (subsetMap) {
+              for (const [src, entry] of subsetMap) {
+                if (entry === sub) subsetMap.delete(src);
+              }
+            }
+          }
           settled = true;
           clearTimeout(timer);
-          setTimeout(() => {
-            this.loadGlyphFaces(
+          if (this.isReady(font, text, weight)) {
+            this.loadingKeys.delete(subsetKey);
+            onDone?.();
+          } else {
+            this.loadFullGlyphFaces(
               font,
               weight,
               faceKey,
               subsetKey,
               text,
-              1,
+              0,
+              false,
               onDone,
             );
-          }, 120);
+          }
           return;
         }
 
-        if (loadedFaces.length === 0) {
-          fail();
-          return;
-        }
+        const loadedFaces: FontFace[] = [];
+        const erroredFaces: FontFace[] = [];
 
-        settled = true;
-        clearTimeout(timer);
-        this.loadingKeys.delete(subsetKey);
-        this.failedUntil.delete(subsetKey);
-
-        let faceSet = this.loadedFacesByKey.get(faceKey);
-        if (!faceSet) {
-          faceSet = new Set<FontFace>();
-          this.loadedFacesByKey.set(faceKey, faceSet);
-        }
-        for (let i = 0; i < loadedFaces.length; i++) {
-          faceSet.add(loadedFaces[i]);
-        }
-
-        // Clear any prior fallback flags for chars that now loaded (e.g. full upgrade)
-        const fbChars = this.fallbackCharsByFace.get(faceKey);
-        if (fbChars) {
-          for (const ch of text) {
-            if (ch.trim()) fbChars.delete(ch);
+        for (let i = 0; i < results.length; i++) {
+          const result = results[i];
+          const face = facesToLoad[i];
+          if (result.status === 'fulfilled' && face.status === 'loaded') {
+            loadedFaces.push(face);
+          } else {
+            erroredFaces.push(face);
           }
         }
 
-        invalidateFallbackCache(faceKey);
-        let chars = this.loadedCharsByFace.get(faceKey);
-        if (!chars) {
-          chars = new Set<string>();
-          this.loadedCharsByFace.set(faceKey, chars);
+        if (erroredFaces.length > 0) {
+          const subsetMap = this.subsetFacesByKey.get(faceKey);
+          const loadedSet = this.loadedFacesByKey.get(faceKey);
+          for (let i = 0; i < erroredFaces.length; i++) {
+            const bad = erroredFaces[i];
+            document.fonts.delete(bad);
+            loadedSet?.delete(bad);
+            if (subsetMap) {
+              for (const [src, entry] of subsetMap) {
+                if (entry === bad) subsetMap.delete(src);
+              }
+            }
+          }
         }
-        for (const ch of text) {
-          if (ch.trim()) chars.add(ch);
+
+        if (loadedFaces.length > 0) {
+          settled = true;
+          clearTimeout(timer);
+          this.recordLoadedFaces(
+            font,
+            weight,
+            faceKey,
+            subsetKey,
+            text,
+            loadedFaces,
+            false,
+          );
+          onDone?.();
+          return;
         }
-        for (const listener of this.listeners) {
-          listener(font.id, weight);
-        }
-        for (const listener of this.settledListeners) {
-          listener(font.id, weight, true);
-        }
-        onDone?.();
-      })
-      .catch(() => {
-        if (settled) return;
+
         // Google Fonts `&text=` returns a 0-contour space-only .woff2 when a font lacks
         // all requested glyphs (e.g. Japanese preview text in a Latin-only font), which
         // browser OTS rejects with `status: 'error'`. If the font already has a confirmed
@@ -614,15 +1096,7 @@ class GoogleFontLoader {
           settled = true;
           clearTimeout(timer);
           setTimeout(() => {
-            this.loadGlyphFaces(
-              font,
-              weight,
-              faceKey,
-              subsetKey,
-              text,
-              1,
-              onDone,
-            );
+            this.loadSubsetFaces(item, rules, 1, onDone);
           }, 200);
           return;
         }
@@ -631,7 +1105,161 @@ class GoogleFontLoader {
           return;
         }
         fail();
-      });
+      },
+    );
+  }
+
+  private loadFullGlyphFaces(
+    font: FontVariant,
+    weight: number,
+    faceKey: string,
+    subsetKey: string,
+    text: string,
+    attempt: number,
+    pruneSubsets: boolean,
+    onDone?: () => void,
+  ): void {
+    // Replace any errored full faces before loading so retries via a fresh
+    // `enqueue()` always construct new FontFace instances.
+    const existingFullMap = this.fullFacesByKey.get(faceKey);
+    if (existingFullMap) {
+      let hasError = false;
+      for (const face of existingFullMap.values()) {
+        if (face.status === 'error') {
+          hasError = true;
+          break;
+        }
+      }
+      if (hasError) {
+        const rules = this.fullRulesByKey.get(faceKey);
+        if (rules && rules.length > 0) {
+          this.registerRules(this.fullFacesByKey, faceKey, rules);
+        }
+      }
+    }
+
+    const fontSpec = `${font.style} ${weight} 24px "${font.family}"`;
+    // Include U+0020 space so full-stylesheet fonts (whose unicode-range may not
+    // cover e.g. CJK preview chars) still match their loaded base face instead of
+    // resolving `[]` and misreporting a network failure.
+    const loadText = `${text} `;
+
+    let settled = false;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      this.loadingKeys.delete(subsetKey);
+      this.failedUntil.set(
+        subsetKey,
+        performance.now() + FAILED_RETRY_COOLDOWN_MS,
+      );
+      for (const listener of this.settledListeners) {
+        listener(font.id, weight, false);
+      }
+      onDone?.();
+    };
+
+    const handleFullSuccess = (faces: FontFace[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pruneSubsets) {
+        const oldSubsets = this.subsetFacesByKey.get(faceKey);
+        if (oldSubsets) {
+          const faceSet = this.loadedFacesByKey.get(faceKey);
+          for (const subFace of oldSubsets.values()) {
+            document.fonts.delete(subFace);
+            faceSet?.delete(subFace);
+          }
+          this.subsetFacesByKey.delete(faceKey);
+        }
+      }
+      this.recordLoadedFaces(
+        font,
+        weight,
+        faceKey,
+        subsetKey,
+        text,
+        faces,
+        pruneSubsets,
+      );
+      onDone?.();
+    };
+
+    const handleFullError = () => {
+      if (settled) return;
+      if (attempt === 0) {
+        settled = true;
+        clearTimeout(timer);
+        const rules = this.fullRulesByKey.get(faceKey);
+        if (rules && rules.length > 0) {
+          this.registerRules(this.fullFacesByKey, faceKey, rules);
+        }
+        setTimeout(() => {
+          this.loadFullGlyphFaces(
+            font,
+            weight,
+            faceKey,
+            subsetKey,
+            text,
+            1,
+            pruneSubsets,
+            onDone,
+          );
+        }, 200);
+        return;
+      }
+      fail();
+    };
+
+    const timer = setTimeout(fail, FONT_LOAD_TIMEOUT_MS);
+
+    document.fonts
+      .load(fontSpec, loadText)
+      .then((faces) => {
+        if (settled) return;
+        const loadedFaces = Array.isArray(faces)
+          ? faces.filter((f) => f.status === 'loaded')
+          : [];
+
+        const fullMap = this.fullFacesByKey.get(faceKey);
+        if (fullMap && fullMap.size > 0) {
+          const fullFaceSet = new Set(fullMap.values());
+          const loadedFullFaces = loadedFaces.filter((f) => fullFaceSet.has(f));
+          if (loadedFullFaces.length > 0) {
+            handleFullSuccess(loadedFullFaces);
+            return;
+          }
+          // None of the full unicode-range slices matched `loadText` (e.g. a
+          // symbol/script font without U+0020 or requested chars); load the last
+          // slice directly so the face is still confirmed usable.
+          const fullValues = Array.from(fullMap.values());
+          const fallbackFace = fullValues[fullValues.length - 1];
+          fallbackFace
+            .load()
+            .then((loadedFallback) => {
+              if (settled) return;
+              if (loadedFallback.status === 'loaded') {
+                handleFullSuccess([loadedFallback]);
+              } else {
+                handleFullError();
+              }
+            })
+            .catch(() => {
+              if (settled) return;
+              handleFullError();
+            });
+          return;
+        }
+
+        if (loadedFaces.length > 0) {
+          handleFullSuccess(loadedFaces);
+          return;
+        }
+        fail();
+      })
+      .catch(handleFullError);
   }
 }
 

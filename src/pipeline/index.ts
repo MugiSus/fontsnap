@@ -8,16 +8,29 @@ export type {
   UMAPReducerOptions,
 } from './projection/umap.ts';
 export {
+  CANONICAL_ATTRIBUTE_AXES,
+  CANONICAL_GRADIENT_AXES,
   CANONICAL_STYLE_COMPASS,
   alignProcrustes2D,
   columnMoments,
+  computeAttributeGradient2D,
+  computeAttributeHintedInit,
+  computeCanonicalAttributePca2D,
   computeStyleHintedInit,
   normalizePointsUnitSquare,
+  orientByAttributeGradients,
+  orientToAttributeAxes,
+  orientToCanonicalAttributePca,
   orientToStyleCompass,
   scalePointsIsotropic,
   standardizeFeatureColumns,
 } from './projection/styleHinting.ts';
-export type { ProcrustesOptions } from './projection/styleHinting.ts';
+export type {
+  AttributeGradient2D,
+  AttributeGradientAxesConfig,
+  CanonicalAttributeAxesConfig,
+  ProcrustesOptions,
+} from './projection/styleHinting.ts';
 export {
   ShuffleSnapLayout,
   normalizePoints,

@@ -13,6 +13,7 @@ export const BASES = [
   { name: 'base-z-random', standardize: true, init: 'random' },
   { name: 'base-raw-hinted', standardize: false, init: 'hinted' },
   { name: 'base-z-pca', standardize: true, init: 'pca' },
+  { name: 'base-z-category', standardize: true, init: 'category-hinted' },
   { name: 'base-z-hinted', standardize: true, init: 'hinted' },
 ] as const;
 

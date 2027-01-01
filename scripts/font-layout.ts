@@ -3,8 +3,10 @@ import {
   ShuffleSnapLayout,
   PCAReducer,
   UMAPReducer,
+  computeAttributeHintedInit,
   computeStyleHintedInit,
   normalizePointsUnitSquare,
+  orientToAttributeAxes,
   orientToStyleCompass,
 } from '../src/pipeline/index.ts';
 import type { GridCell, Point2D } from '../src/pipeline/index.ts';
@@ -167,25 +169,34 @@ export function fitBase(
   options: {
     seed: number;
     standardize: boolean;
-    init: 'random' | 'pca' | 'hinted';
+    init: 'random' | 'pca' | 'hinted' | 'category-hinted';
   },
 ) {
   const { seed, standardize, init } = options;
-  // PCA operates on centered raw scores, independently of UMAP standardization.
   const initPoints =
     init === 'hinted'
-      ? computeStyleHintedInit(base.features, base.categories)
-      : init === 'pca'
-        ? new PCAReducer().reduce(base.features, 2).map(([x, y]) => ({ x, y }))
-        : undefined;
+      ? computeAttributeHintedInit(base.features, FONTCLIP_ATTRIBUTES)
+      : init === 'category-hinted'
+        ? computeStyleHintedInit(base.features, base.categories)
+        : init === 'pca'
+          ? new PCAReducer()
+              .reduce(base.features, 2)
+              .map(([x, y]) => ({ x, y }))
+          : undefined;
   const model = new UMAPReducer({ ...UMAP_OPTIONS, seed }).fitAndTransformModel(
     base.features,
     { standardize, initPoints, initScale: INIT_SCALE },
   );
   const rawPoints =
     init === 'hinted'
-      ? orientToStyleCompass(model.rawPoints, base.categories)
-      : model.rawPoints;
+      ? orientToAttributeAxes(
+          model.rawPoints,
+          base.features,
+          FONTCLIP_ATTRIBUTES,
+        )
+      : init === 'category-hinted'
+        ? orientToStyleCompass(model.rawPoints, base.categories)
+        : model.rawPoints;
   return {
     ...snapToGrid(normalizePointsUnitSquare(rawPoints)),
     rawPoints,
@@ -213,7 +224,11 @@ export function layoutWeight(
     const transformed = base.model.transform(slice.features);
     return snapToGrid(
       normalizePointsUnitSquare(
-        orientToStyleCompass(transformed.rawPoints, slice.categories),
+        orientToAttributeAxes(
+          transformed.rawPoints,
+          slice.features,
+          FONTCLIP_ATTRIBUTES,
+        ),
       ),
     );
   }

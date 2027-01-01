@@ -5,7 +5,10 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CANONICAL_STYLE_COMPASS } from '../src/pipeline/index.ts';
+import {
+  CANONICAL_GRADIENT_AXES,
+  CANONICAL_STYLE_COMPASS,
+} from '../src/pipeline/index.ts';
 import { WEIGHT_STEPS } from '../src/types/font.ts';
 import type { WeightStep } from '../src/types/font.ts';
 import {
@@ -343,6 +346,7 @@ async function main() {
       initScale: INIT_SCALE,
       shuffleSnap: SNAP_OPTIONS,
       compass: CANONICAL_STYLE_COMPASS,
+      orientationAxes: CANONICAL_GRADIENT_AXES,
       referenceWeight: 400,
       weightSeedOffsetModes: ['independent', 'procrustes'],
       weights: WEIGHT_STEPS,

@@ -151,6 +151,7 @@ export function summarize(runs: Run[], bases: Row[]) {
         ['base-z-random', 'base-raw-random'],
         ['base-z-pca', 'base-z-random'],
         ['base-z-hinted', 'base-z-pca'],
+        ['base-z-hinted', 'base-z-category'],
         ['base-z-hinted', 'base-raw-hinted'],
       ],
     );

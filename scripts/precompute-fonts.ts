@@ -1013,7 +1013,7 @@ async function main() {
 
   const modeTag =
     args.mode === 'style-hinted'
-      ? `style-hinted-umap-a${args.anchorStrength}`
+      ? `attr-gradient-umap-a${args.anchorStrength}`
       : args.mode === 'procrustes'
         ? 'procrustes-umap'
         : args.mode === 'transform'
@@ -1021,7 +1021,7 @@ async function main() {
           : 'umap-2d';
 
   const dataset: FontDataset = {
-    version: '5.4.0',
+    version: '5.5.0',
     generatedAt: new Date().toISOString(),
     algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${modeTag}+${SNAP_NAME}`,
     gridCols: cols,

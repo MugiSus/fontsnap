@@ -32,11 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { Resvg } from '@resvg/resvg-js';
 import * as ort from 'onnxruntime-node';
 import opentype from 'opentype.js';
-import {
-  labelFontClipClusters,
-  normalizePoints,
-  runAHC,
-} from '../src/pipeline/index.ts';
+import { labelFontClipClusters, runAHC } from '../src/pipeline/index.ts';
 import {
   DEFAULT_ANCHOR,
   DEFAULT_SEED,
@@ -599,7 +595,8 @@ function verifyShuffleSnap(
   }
 
   const seen = new Set<number>();
-  const { px, py } = normalizePoints(points, cols, rows, 'bbox');
+  const maxCol = Math.max(0, cols - 1);
+  const maxRow = Math.max(0, rows - 1);
   let snappedTotalSq = 0;
 
   for (let i = 0; i < n; i++) {
@@ -616,8 +613,8 @@ function verifyShuffleSnap(
       );
     }
     seen.add(key);
-    const dx = px[i] - col;
-    const dy = py[i] - row;
+    const dx = points[i].x * maxCol - col;
+    const dy = points[i].y * maxRow - row;
     snappedTotalSq += dx * dx + dy * dy;
   }
 
@@ -1021,7 +1018,7 @@ async function main() {
           : 'umap-2d';
 
   const dataset: FontDataset = {
-    version: '5.5.0',
+    version: '5.5.1',
     generatedAt: new Date().toISOString(),
     algorithm: `${featureAlgorithmName}+ahc-complete-0.25+${modeTag}+${SNAP_NAME}`,
     gridCols: cols,

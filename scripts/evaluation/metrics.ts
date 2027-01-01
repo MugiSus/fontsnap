@@ -1,6 +1,5 @@
 import {
   CANONICAL_STYLE_COMPASS,
-  normalizePoints,
   standardizeFeatureColumns,
 } from '../../src/pipeline/index.ts';
 import type { Point2D } from '../../src/pipeline/index.ts';
@@ -269,8 +268,15 @@ export function categoryPurity8(grid: Grid, categories: string[]) {
 
 export function snapRms(grid: Grid & { points?: Point2D[] }) {
   if (!grid.points) return null;
-  const { px, py } = normalizePoints(grid.points, grid.cols, grid.rows, 'bbox');
+  const maxCol = Math.max(0, grid.cols - 1);
+  const maxRow = Math.max(0, grid.rows - 1);
+  const pts = grid.points;
   return Math.sqrt(
-    mean(grid.cells.map((p, i) => (px[i] - p.col) ** 2 + (py[i] - p.row) ** 2)),
+    mean(
+      grid.cells.map(
+        (p, i) =>
+          (pts[i].x * maxCol - p.col) ** 2 + (pts[i].y * maxRow - p.row) ** 2,
+      ),
+    ),
   );
 }

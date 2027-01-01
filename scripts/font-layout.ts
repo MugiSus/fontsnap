@@ -5,7 +5,7 @@ import {
   UMAPReducer,
   computeAttributeHintedInit,
   computeStyleHintedInit,
-  normalizePointsUnitSquare,
+  normalizePoints,
   orientToAttributeAxes,
   orientToStyleCompass,
 } from '../src/pipeline/index.ts';
@@ -107,7 +107,7 @@ export const SNAP_OPTIONS = {
   windowSize: 8,
   ratio: Math.SQRT2,
   tol: 1e-12,
-  normalize: 'bbox',
+  normalize: 'fit',
 } as const;
 
 export interface Slice {
@@ -157,10 +157,22 @@ export interface Grid {
   cells: GridCell[];
 }
 
-export function snapToGrid(points: Point2D[]) {
-  const cols = Math.max(1, Math.ceil(Math.sqrt(points.length)));
-  const rows = Math.max(1, Math.ceil(points.length / cols));
-  const cells = snap.layout(points, { cols, rows, ...SNAP_OPTIONS });
+export function snapToGrid(rawPoints: Point2D[]) {
+  const cols = Math.max(1, Math.ceil(Math.sqrt(rawPoints.length)));
+  const rows = Math.max(1, Math.ceil(rawPoints.length / cols));
+  const cells = snap.layout(rawPoints, { cols, rows, ...SNAP_OPTIONS });
+  const { px, py } = normalizePoints(
+    rawPoints,
+    cols,
+    rows,
+    SNAP_OPTIONS.normalize,
+  );
+  const maxCol = Math.max(1, cols - 1);
+  const maxRow = Math.max(1, rows - 1);
+  const points = rawPoints.map((_, i) => ({
+    x: cols > 1 ? px[i] / maxCol : 0.5,
+    y: rows > 1 ? py[i] / maxRow : 0.5,
+  }));
   return { cols, rows, points, cells };
 }
 
@@ -198,7 +210,7 @@ export function fitBase(
         ? orientToStyleCompass(model.rawPoints, base.categories)
         : model.rawPoints;
   return {
-    ...snapToGrid(normalizePointsUnitSquare(rawPoints)),
+    ...snapToGrid(rawPoints),
     rawPoints,
     model,
   };
@@ -219,16 +231,14 @@ export function layoutWeight(
   const { mode, seed, anchorStrength } = options;
   const anchors = slice.indices.map((i) => base.rawPoints[i]);
   if (mode === 'baseline')
-    return snapToGrid(slice.indices.map((i) => base.points[i]));
+    return snapToGrid(slice.indices.map((i) => base.rawPoints[i]));
   if (mode === 'transform') {
     const transformed = base.model.transform(slice.features);
     return snapToGrid(
-      normalizePointsUnitSquare(
-        orientToAttributeAxes(
-          transformed.rawPoints,
-          slice.features,
-          FONTCLIP_ATTRIBUTES,
-        ),
+      orientToAttributeAxes(
+        transformed.rawPoints,
+        slice.features,
+        FONTCLIP_ATTRIBUTES,
       ),
     );
   }
@@ -246,5 +256,5 @@ export function layoutWeight(
     postAlignAllowReflection: true,
     initScale: INIT_SCALE,
   });
-  return snapToGrid(projected.points);
+  return snapToGrid(projected.rawPoints);
 }

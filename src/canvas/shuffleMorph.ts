@@ -30,7 +30,7 @@ export function easeInOutCubic(t: number): number {
 
 /**
  * Maps normalized [0, 1] UMAP embedding coordinates into the grid coordinate
- * frame `[0, cols - 1] x [0, rows - 1]`, matching ShuffleSnap's `normalize='bbox'`.
+ * frame `[0, cols - 1] x [0, rows - 1]`, matching ShuffleSnap's normalized grid coordinates.
  */
 export function computeEmbedGridPos(
   embedX: number,
